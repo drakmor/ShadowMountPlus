@@ -33,6 +33,8 @@ def main():
                 '-std=gnu11', '-O1', '-g', '-pthread', '-Wall', '-Wextra', '-Werror',
                 '-I' + str(root / 'include'), '-I' + str(build),
                 str(root / ('tests/test_shellcore_' + test + '.c')), '-o', str(binary)]
+            if test == 'remote':
+                command += [str(root / 'src/sm_shellcore_offsets.c')]
             if test == 'hooks':
                 command += [str(root / 'src/sm_shellcore_bridge.S'), '-Wl,-z,noexecstack']
             if args.sanitize:

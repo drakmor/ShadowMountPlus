@@ -177,19 +177,29 @@ bool sm_remote_process_write(pid_t pid, uintptr_t address, const void *buffer,
   return true;
 }
 
+static const sm_shellcore_firmware_offsets_t *resolve_shellcore_profile(void) {
+  uint32_t raw_firmware = kernel_get_fw_version();
+  sm_shellcore_kit_t kit = sm_shellcore_detect_kit();
+  const sm_shellcore_firmware_offsets_t *firmware =
+      sm_shellcore_offsets_for_firmware(raw_firmware, kit);
+  if (!firmware)
+    log_debug("  [SHELLCORE] no offsets for kit=%s firmware=0x%08x",
+              sm_shellcore_kit_name(kit), raw_firmware);
+  return firmware;
+}
+
+bool sm_shellcore_remote_profile_available(void) {
+  return resolve_shellcore_profile() != NULL;
+}
+
 bool sm_shellcore_remote_resolve(pid_t pid, sm_shellcore_remote_t *remote_out) {
   if (pid <= 0 || !remote_out)
     return false;
   memset(remote_out, 0, sizeof(*remote_out));
 
-  uint32_t raw_firmware = kernel_get_fw_version();
-  const sm_shellcore_firmware_offsets_t *firmware =
-      sm_shellcore_offsets_for_firmware(raw_firmware);
-  if (!firmware) {
-    log_debug("  [SHELLCORE] unsupported firmware: 0x%08x",
-              raw_firmware);
+  const sm_shellcore_firmware_offsets_t *firmware = resolve_shellcore_profile();
+  if (!firmware)
     return false;
-  }
 
   uintptr_t image_base = (uintptr_t)kernel_dynlib_mapbase_addr(pid, 0);
   if (!image_base) {
@@ -214,7 +224,8 @@ bool sm_shellcore_remote_resolve(pid_t pid, sm_shellcore_remote_t *remote_out) {
   remote_out->pid = pid;
   remote_out->image_base = image_base;
   remote_out->offsets = firmware;
-  log_debug("  [SHELLCORE] resolved fw=%s pid=%ld base=0x%lx", firmware->name,
-            (long)pid, (unsigned long)image_base);
+  log_debug("  [SHELLCORE] resolved kit=%s fw=%s pid=%ld base=0x%lx",
+            sm_shellcore_kit_name(firmware->kit), firmware->name, (long)pid,
+            (unsigned long)image_base);
   return true;
 }

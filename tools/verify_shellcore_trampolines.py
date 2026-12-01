@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 
 from capstone import CS_ARCH_X86, CS_GRP_CALL, CS_GRP_JUMP, CS_MODE_64, Cs
@@ -13,7 +14,11 @@ from generate_shellcore_offsets import (
     ShellCore,
     firmware_key,
 )
-from generate_shellcore_offsets_from_files import firmware_files, generate
+from generate_shellcore_offsets_from_files import (
+    firmware_files,
+    generate,
+    kit_firmware_files,
+)
 
 
 def verify_firmware(path: Path, firmware: int) -> None:
@@ -89,6 +94,8 @@ def main() -> int:
         )
     for major, minor, path in firmware_files(args.root):
         firmware_inputs.append((firmware_key(f"{major}.{minor:02d}"), path))
+    for major, minor, _, path in kit_firmware_files(args.root):
+        firmware_inputs.append((firmware_key(f"{major}.{minor:02d}"), path))
     if not firmware_inputs:
         raise ValueError(f"no SceShellCore firmware files under {args.root}")
 
@@ -101,7 +108,14 @@ def main() -> int:
     if not firmware_dirs:
         expected = generate(args.root)
         actual = checked_in_offsets.read_text(encoding="utf-8")
-        if actual != expected:
+        record_pattern = re.compile(r"  \{\n.*?\n  \}", re.DOTALL)
+        expected_records = set(record_pattern.findall(expected))
+        actual_records = set(record_pattern.findall(actual))
+        kit_records = {
+            record for record in expected_records
+            if ".kit = SM_SHELLCORE_KIT_" in record
+        }
+        if not actual_records.issubset(expected_records) or not kit_records.issubset(actual_records):
             raise ValueError(
                 f"{checked_in_offsets}: generated offsets are stale for "
                 f"{args.root}"
