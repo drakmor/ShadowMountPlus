@@ -70,12 +70,14 @@ def main():
             tar.extractall(work)
         subprocess.run(["patch", "-p1", "--batch", "-i", str(patch)], cwd=source, check=True)
         prepared.touch()
-    cmake = "cmake" if args.host else str(args.sdk.resolve() / "bin/prospero-cmake")
+    cmake = "cmake"
     toolchain = [] if args.host else ["-DCMAKE_TOOLCHAIN_FILE=" + str(args.sdk.resolve() / "toolchain/prospero.cmake")]
     flags = [] if args.host else ["-Wno-unreachable-code-generic-assoc"]
     if args.sanitize:
         flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
     build = work / "build"
+    # Pass the toolchain explicitly. The prospero-cmake wrapper also exports a
+    # noncanonical CMAKE_TOOLCHAIN_FILE, which breaks CMake 4.5 try_compile.
     subprocess.run([cmake, *toolchain, "-S", str(source), "-B", str(build),
         "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF",
         "-DBUILD_APPS=OFF",
