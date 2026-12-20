@@ -559,6 +559,19 @@ static int open_lane(remote_file_t *f) {
     if (ctx) smb2_destroy_context(ctx);
     return -1;
   }
+  /* The path may now name a different file (replaced on the server while
+   * open). Only a handle with the same file ID, size and times may join. */
+  struct smb2_stat_64 primary, extra;
+  if (smb2_fstat(file_context(f), f->file, &primary) || smb2_fstat(ctx, file, &extra) ||
+      !primary.smb2_ino || primary.smb2_ino != extra.smb2_ino ||
+      primary.smb2_size != extra.smb2_size || primary.smb2_mtime != extra.smb2_mtime ||
+      primary.smb2_mtime_nsec != extra.smb2_mtime_nsec ||
+      primary.smb2_btime != extra.smb2_btime || primary.smb2_btime_nsec != extra.smb2_btime_nsec) {
+    log_debug("  [SMB] parallel: extra session declined: file identity differs or is unknown");
+    smb2_close(ctx, file);
+    smb2_destroy_context(ctx);
+    return -1;
+  }
   f->lanes[f->extra_lanes++] = (smb_lane_t){.ctx = ctx, .file = file};
   return 0;
 }
