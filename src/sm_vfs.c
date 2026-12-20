@@ -38,6 +38,7 @@
 #define SMB_LANES_MAX MAX_SMB_SESSIONS
 #define SMB_LANE_START_BYTES (64ull * 1024 * 1024)
 #define SMB_LANE_WINDOW_BYTES (32ull * 1024 * 1024)
+#define SMB_RESUME_ATTEMPTS 4u /* waits 1, 2, 4 and 8 s before each reconnect */
 #define SMB_LANE_WINDOW_US 500000ull
 enum { SMB_FLUSH_NONE, SMB_FLUSH_PENDING, SMB_FLUSH_DONE };
 enum { SMB_RAMP_IDLE, SMB_RAMP_PROBING, SMB_RAMP_SETTLED };
@@ -58,6 +59,9 @@ typedef struct remote_file {
   char *path;
   /* Endpoint resolved at open; extra lanes must resolve to the same one. */
   sm_smb_address_t *source;
+  /* File identity at open: a reconnected or extra handle must match it. */
+  struct smb2_stat_64 identity;
+  bool has_identity;
   unsigned extra_lanes, best_sessions;
   smb_lane_t lanes[SMB_LANES_MAX - 1];
   int ramp_state;
@@ -473,7 +477,8 @@ int sm_vfs_open(const char *path, int flags, ...) {
     opened->path = strdup(path);
     opened->source = malloc(sizeof(*opened->source));
     if (opened->source) *opened->source = a;
-    if (!opened->path || !opened->source) release_lane_source(opened);
+    opened->has_identity = !smb2_fstat(ctx, file, &opened->identity) && opened->identity.smb2_ino;
+    if (!opened->path || !opened->source || !opened->has_identity) release_lane_source(opened);
   }
   if (flags & (O_CREAT | O_TRUNC)) clear_directory_stat_cache(remote_files[index].device);
   sm_smb_unlock();
@@ -544,8 +549,17 @@ static bool same_source(const sm_smb_address_t *a, const sm_smb_address_t *b) {
          !strcmp(a->domain, b->domain) && !strcmp(a->password, b->password);
 }
 
+static bool same_file(const remote_file_t *f, struct smb2_context *ctx, struct smb2fh *file) {
+  struct smb2_stat_64 st;
+  const struct smb2_stat_64 *id = &f->identity;
+  return f->has_identity && !smb2_fstat(ctx, file, &st) && st.smb2_ino == id->smb2_ino &&
+         st.smb2_size == id->smb2_size && st.smb2_mtime == id->smb2_mtime &&
+         st.smb2_mtime_nsec == id->smb2_mtime_nsec && st.smb2_btime == id->smb2_btime &&
+         st.smb2_btime_nsec == id->smb2_btime_nsec;
+}
+
 static int open_lane(remote_file_t *f) {
-  if (!f->path || !f->source || f->extra_lanes >= SMB_LANES_MAX - 1) return -1;
+  if (!f->path || !f->source || !f->has_identity || f->extra_lanes >= SMB_LANES_MAX - 1) return -1;
   sm_smb_address_t address;
   struct smb2_context *ctx = sm_smb_connect_path(f->path, &address);
   /* A configuration reload may have repointed the alias since open: every
@@ -561,12 +575,7 @@ static int open_lane(remote_file_t *f) {
   }
   /* The path may now name a different file (replaced on the server while
    * open). Only a handle with the same file ID, size and times may join. */
-  struct smb2_stat_64 primary, extra;
-  if (smb2_fstat(file_context(f), f->file, &primary) || smb2_fstat(ctx, file, &extra) ||
-      !primary.smb2_ino || primary.smb2_ino != extra.smb2_ino ||
-      primary.smb2_size != extra.smb2_size || primary.smb2_mtime != extra.smb2_mtime ||
-      primary.smb2_mtime_nsec != extra.smb2_mtime_nsec ||
-      primary.smb2_btime != extra.smb2_btime || primary.smb2_btime_nsec != extra.smb2_btime_nsec) {
+  if (!same_file(f, ctx, file)) {
     log_debug("  [SMB] parallel: extra session declined: file identity differs or is unknown");
     smb2_close(ctx, file);
     smb2_destroy_context(ctx);
@@ -767,6 +776,17 @@ static void fail_lane(remote_file_t *f, smb_io_batch_t *batch, smb_io_request_t 
   f->ramp_state = SMB_RAMP_SETTLED;
 }
 
+static void abandon_primary(remote_file_t *f, int error) {
+  drop_lanes(f);
+  if (f->owner)
+    invalidate_directory(f->owner, error);
+  else if (f->ctx) {
+    smb2_destroy_context(f->ctx);
+    f->ctx = NULL;
+  }
+  f->file = NULL;
+}
+
 /* Caller owns the SMB lock and buffer until every queued callback completes. */
 static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset, int writing) {
   if (!size) return 0;
@@ -894,16 +914,15 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
       if (!stopping)
         log_debug("  [SMB] I/O stopped: status=%d detail=%s", batch.error, smb2_get_error(ctx));
       /* Destroy while callbacks still own valid stack state and caller buffers. */
-      drop_lanes(f);
-      if (f->owner)
-        invalidate_directory(f->owner, batch.error);
-      else {
-        smb2_destroy_context(ctx);
-        f->ctx = NULL;
-      }
-      f->file = NULL;
+      abandon_primary(f, batch.error);
       break;
     }
+  }
+  /* libsmb2 fails a PDU that outlived its timeout without a reply. A late reply
+   * would then match no PDU, so the session cannot continue: drop it. */
+  if (batch.error == ETIMEDOUT && f->file) {
+    log_debug("  [SMB] I/O stopped: status=%d detail=%s", batch.error, smb2_get_error(ctx));
+    abandon_primary(f, batch.error);
   }
   if (f->file) compact_lanes(f);
   if (batch.error) {
@@ -911,6 +930,45 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
     return -1;
   }
   return (ssize_t)batch.size;
+}
+
+/* Reopen a read-only file whose session was lost, after a short backoff. Only
+ * the same file on the same server may replace the lost handle. */
+static bool reconnect_primary(remote_file_t *f, unsigned attempt) {
+  int lost = errno;
+  if (!f->path || !f->source || !f->has_identity) return false;
+  log_debug("  [SMB] session lost (status=%d), reconnecting: attempt %u of %u", lost, attempt,
+            SMB_RESUME_ATTEMPTS);
+  for (unsigned waited = 0; waited < (1u << (attempt - 1)) * 1000u; waited += 100u) {
+    if (should_stop_requested() || runtime_sleep_mode_active()) {
+      errno = ECANCELED;
+      return false;
+    }
+    usleep(100000);
+  }
+  sm_smb_address_t address;
+  struct smb2_context *ctx = sm_smb_connect_path(f->path, &address);
+  bool same = ctx && same_source(f->source, &address);
+  struct smb2fh *file = same ? smb2_open(ctx, address.relative, O_RDONLY) : NULL;
+  memset(address.password, 0, sizeof(address.password));
+  if (!file || !same_file(f, ctx, file)) {
+    log_debug("  [SMB] reconnect failed: %s",
+              !ctx ? strerror(errno) : !same ? "share changed since open" :
+              !file ? smb2_get_error(ctx) : "file changed since open");
+    if (file) smb2_close(ctx, file);
+    if (ctx) smb2_destroy_context(ctx);
+    errno = lost;
+    return false;
+  }
+  if (f->owner) {
+    --f->owner->users;
+    release_directory(f->owner);
+    f->owner = NULL;
+  }
+  f->ctx = ctx;
+  f->file = file;
+  log_debug("  [SMB] session resumed");
+  return true;
 }
 
 /* Negative offset selects sequential I/O; pread must leave the cursor unchanged. */
@@ -932,6 +990,14 @@ static ssize_t remote_io(int fd, void *data, size_t size, off_t offset, int writ
       f && position >= 0
           ? smb_io(f, data, size, sequential ? (uint64_t)position : (uint64_t)offset, writing)
           : -1;
+  /* A stalled or dropped session loses no data on a read: reconnect to the
+   * same file and read the same range again instead of failing the copy. */
+  for (unsigned attempt = 1; f && !writing && result < 0 && !f->file && position >= 0 &&
+       attempt <= SMB_RESUME_ATTEMPTS && errno != ECANCELED && reconnect_primary(f, attempt);
+       ++attempt) {
+    started = monotonic_time_us();
+    result = smb_io(f, data, size, sequential ? (uint64_t)position : (uint64_t)offset, writing);
+  }
   if (f && !writing && result > 0 && f->file)
     ramp_update(f, (uint64_t)result, monotonic_time_us() - started);
   if (f && file_context(f) && position >= 0)
