@@ -799,12 +799,6 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
     }
   }
   for (;;) {
-    /* Drop extra sessions whose requests failed before resubmitting anything. */
-    for (unsigned lane = 1; batch.failed_lanes && lane < lanes; ++lane) {
-      if (!(batch.failed_lanes & (1u << lane))) continue;
-      batch.failed_lanes &= ~(1u << lane);
-      if (lane_context(f, lane)) fail_lane(f, &batch, requests, window, lane, EIO);
-    }
     if (!batch.pending) {
       if (!batch.credit_limited || batch.error) break;
       /* libsmb2 sizes commands from currently available credits. After a short
@@ -847,7 +841,6 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
     int result = poll(pfds, count, 1000);
     if (result < 0 && errno == EINTR) continue;
     bool stopping = should_stop_requested() || runtime_sleep_mode_active();
-    bool timed_out = monotonic_time_us() >= batch.deadline;
     int error = stopping ? ECANCELED : result < 0 ? errno : 0;
     bool first_failed = error != 0;
     for (nfds_t i = 0; !first_failed && i < count; ++i) {
@@ -860,6 +853,15 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
         fail_lane(f, &batch, requests, window, lane, EIO);
       }
     }
+    /* Extra sessions whose requests failed while servicing (libsmb2 also
+     * reports its own PDU timeouts this way) are dropped before the timeout is
+     * judged, so their ranges are re-read on the first session. */
+    for (unsigned lane = 1; !first_failed && batch.failed_lanes && lane < lanes; ++lane) {
+      if (!(batch.failed_lanes & (1u << lane))) continue;
+      batch.failed_lanes &= ~(1u << lane);
+      if (lane_context(f, lane)) fail_lane(f, &batch, requests, window, lane, EIO);
+    }
+    bool timed_out = monotonic_time_us() >= batch.deadline;
     if (!first_failed && timed_out) {
       /* Give up on stalled extra sessions first; the first session keeps the
        * original timeout behavior. */
