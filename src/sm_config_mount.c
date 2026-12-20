@@ -1263,6 +1263,21 @@ static config_load_status_t parse_runtime_config_state(runtime_config_state_t *s
       continue;
     }
 
+    if (strcasecmp(key, "smb_sessions") == 0) {
+      if (strcasecmp(value, "auto") == 0) {
+        state->cfg.smb_sessions = 0;
+        continue;
+      }
+      if (!parse_u32_ini(value, &u32) || u32 < 1 || u32 > MAX_SMB_SESSIONS) {
+        invalid = true;
+        log_debug("  [CFG] invalid SMB sessions at line %d: %s=%s (auto or 1..%u)", line_no, key,
+                  value, (unsigned)MAX_SMB_SESSIONS);
+        continue;
+      }
+      state->cfg.smb_sessions = u32;
+      continue;
+    }
+
     if (strcasecmp(key, "stability_wait_seconds") == 0 ||
         strcasecmp(key, "stability_wait_sec") == 0) {
       if (!parse_u32_ini(value, &u32) || u32 > MAX_STABILITY_WAIT_SECONDS) {

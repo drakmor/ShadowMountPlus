@@ -93,6 +93,13 @@ version = 2
 # md_exfat = 512
 # md_ufs = 4096
 
+[transfer]
+# Parallel SMB sessions per large file read (installs and PKG streaming). The
+# console caps each TCP connection at 512 KiB in flight, so high-latency links
+# (Wi-Fi, mesh backhaul) need several. auto: grow while throughput improves.
+# auto or 1..16; 1 disables parallel sessions.
+# smb_sessions = auto
+
 # Up to 16 SMB connections; each needs a unique name and path. Credentials are
 # plaintext; protect this file and config-v1-backup. New files use mode 0600.
 # Uncomment the section AND its fields to add a connection.
