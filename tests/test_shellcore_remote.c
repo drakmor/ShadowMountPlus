@@ -32,6 +32,12 @@ static void test_kit_profiles(void) {
       sm_shellcore_offsets_for_firmware(firmware, sm_shellcore_detect_kit());
   assert(profile && profile->firmware == 0x1360u);
   assert(profile->kit == SM_SHELLCORE_KIT_RETAIL);
+  profile = sm_shellcore_offsets_for_firmware(0x14000000u,
+                                              sm_shellcore_detect_kit());
+  assert(profile && profile->targets[SM_SHELLCORE_TARGET_LAUNCH_APP].offset == 0x68ad10u);
+  profile = sm_shellcore_offsets_for_firmware(0x14420000u,
+                                              sm_shellcore_detect_kit());
+  assert(profile && profile->targets[SM_SHELLCORE_TARGET_LAUNCH_APP].offset == 0x68ada0u);
   assert(!sm_shellcore_offsets_for_firmware(0, sm_shellcore_detect_kit()));
 
   devkit = 1;
