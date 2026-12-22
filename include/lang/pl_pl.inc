@@ -11,7 +11,7 @@ static const char *const g_pl_pl[SM_L10N_COUNT] = {
     /* English: ShadowMount+: scan depth %u enabled. */
     [SM_L10N_SCAN_DEPTH_ENABLED] = "ShadowMount+: włączono głębokość skanowania %u.",
     /* English: Backport overlay failed: %s\n%s\n0x%08X */
-    [SM_L10N_BACKPORT_OVERLAY_FAILED] = "Nakładka backportu nie powiodła się: %s\n%s\n0x%08X",
+    [SM_L10N_BACKPORT_OVERLAY_FAILED] = "Nałożenie backportu nie powiodło się: %s\n%s\n0x%08X",
     /* English: Emulators applied to game: %s */
     [SM_L10N_GAME_EMULATORS_APPLIED] = "Zastosowano emulatory w grze: %s",
     /* English: Backport applied: %s */
@@ -19,7 +19,7 @@ static const char *const g_pl_pl[SM_L10N_COUNT] = {
     /* English: Backport applied: %s\nEmulators updated */
     [SM_L10N_GAME_BACKPORTED_EMULATORS_UPDATED] = "Zastosowano backport: %s\nEmulatory zaktualizowane",
     /* English: Image mount rejected:\n%s\nCluster size is too small (%llu < %u).\nSaved image_sector override: %u.\nTry mounting again. */
-    [SM_L10N_IMAGE_REJECTED_CLUSTER_AUTOTUNED] = "Odrzucono montowanie obrazu:\n%s\nRozmiar klastra jest za mały (%llu < %u).\nZastosowano nadpisanie image_sector: %u.\nSpróbuj zamontować ponownie.",
+    [SM_L10N_IMAGE_REJECTED_CLUSTER_AUTOTUNED] = "Odrzucono montowanie obrazu:\n%s\nRozmiar klastra jest za mały (%llu < %u).\nZapisano nową wartość image_sector: %u.\nSpróbuj zamontować ponownie.",
     /* English: Image mount rejected:\n%s\nCluster size is too small (%llu < %u).\nUse a larger cluster size in the image or lower sector size in config. */
     [SM_L10N_IMAGE_REJECTED_CLUSTER_CONFIG] = "Odrzucono montowanie obrazu:\n%s\nRozmiar klastra jest za mały (%llu < %u).\nUżyj większego rozmiaru klastra w obrazie lub mniejszego rozmiaru sektora w konfiguracji.",
     /* English: Register failed: %s (%s)\nAppInstallTitleDir unavailable */
@@ -33,7 +33,7 @@ static const char *const g_pl_pl[SM_L10N_COUNT] = {
     /* English: Installed: %s */
     [SM_L10N_INSTALLED] = "Zainstalowano: %s",
     /* English: Unknown */
-    [SM_L10N_UNKNOWN] = "Nieznane",
+    [SM_L10N_UNKNOWN] = "Nieznany tytuł",
     /* English: Image mount failed: 0x%08X (%s)\n%s */
     [SM_L10N_IMAGE_MOUNT_FAILED] = "Montowanie obrazu nie powiodło się: 0x%08X (%s)\n%s",
     /* English: Filesystem cluster size (%llu) is smaller than device sector size (%u) for %s */
@@ -41,9 +41,9 @@ static const char *const g_pl_pl[SM_L10N_COUNT] = {
     /* English: Mounted image is unreadable or damaged */
     [SM_L10N_IMAGE_UNREADABLE_DAMAGED] = "Zamontowany obraz jest nieczytelny lub uszkodzony",
     /* English: Image cache full (%u entries), cannot track mount %s */
-    [SM_L10N_IMAGE_CACHE_FULL_TRACK] = "Pamięć podręczna obrazów jest pełna (%u wpisów), nie można śledzić montowania %s",
+    [SM_L10N_IMAGE_CACHE_FULL_TRACK] = "Pamięć podręczna obrazów jest pełna (limit wpisów: %u), nie można śledzić montowania %s",
     /* English: Install failed: %s (%s)\nTimed out after 5 minutes */
-    [SM_L10N_INSTALL_FAILED_TIMEOUT] = "Instalacja nie powiodła się: %s (%s)\nPrzekroczono limit czasu po 5 minutach",
+    [SM_L10N_INSTALL_FAILED_TIMEOUT] = "Instalacja nie powiodła się: %s (%s)\nPrzekroczono limit czasu (5 minut)",
     /* English: Batch install queued (%d): */
     [SM_L10N_BATCH_INSTALL_QUEUED] = "Instalacja zbiorcza dodana do kolejki (%d):",
     /* English: \n... and %d more */
@@ -53,23 +53,23 @@ static const char *const g_pl_pl[SM_L10N_COUNT] = {
     /* English: Missing/invalid param.json/param.sfo:\n%s */
     [SM_L10N_MISSING_PARAM] = "Brak pliku param.json/param.sfo lub plik jest nieprawidłowy:\n%s",
     /* English: Found %d new games. Processing... */
-    [SM_L10N_FOUND_NEW_GAMES] = "Znaleziono %d nowych gier. Przetwarzanie...",
+    [SM_L10N_FOUND_NEW_GAMES] = "Nowe gry: %d. Przetwarzanie...",
     /* English: Library synchronized.\nFound %d games. */
-    [SM_L10N_LIBRARY_SYNCED] = "Biblioteka zsynchronizowana.\nZnaleziono %d gier.",
+    [SM_L10N_LIBRARY_SYNCED] = "Biblioteka zsynchronizowana.\nLiczba gier: %d.",
     /* English: ShadowMount+: config reloaded. */
-    [SM_L10N_CONFIG_RELOADED] = "ShadowMount+: konfiguracja przeładowana.",
+    [SM_L10N_CONFIG_RELOADED] = "ShadowMount+: konfiguracja wczytana ponownie.",
     /* English: Duplicate %s ignored:\n%s\nexisting: %s */
-    [SM_L10N_DUPLICATE_IGNORED] = "Duplikat %s zignorowany:\n%s\nistniejący: %s",
+    [SM_L10N_DUPLICATE_IGNORED] = "Zignorowano duplikat %s:\n%s\nIstniejąca kopia: %s",
     /* English: AMPR emulator updated */
     [SM_L10N_AMPR_EMULATOR_UPDATED] = "Emulator AMPR został zaktualizowany",
     /* English: ShadowMount+: failed to install ShellCore hooks */
     [SM_L10N_SHELLCORE_HOOKS_FAILED] = "ShadowMount+: nie udało się zainstalować hooków ShellCore",
     /* English: ShadowMount+: kstuff not found; waiting for it to start. */
-    [SM_L10N_KSTUFF_WAITING] = "ShadowMount+: nie znaleziono kstuff; oczekiwanie na uruchomienie",
+    [SM_L10N_KSTUFF_WAITING] = "ShadowMount+: nie znaleziono kstuff; oczekiwanie na jego uruchomienie.",
     /* English: Target temperature %u °C → %u °C */
     [SM_L10N_TEMPERATURE_TRANSITION] = "Temperatura docelowa %u °C → %u °C",
     /* English: External drive %s connected\nFree %llu.%llu GB of %llu.%llu (Block size %llu KB)\nGames on drive: %d%s */
-    [SM_L10N_USB_CONNECTED_SCANNING] = "Dysk zewnętrzny %s podłączony.\nWolne: %llu.%llu z %llu.%llu GB (rozmiar bloku %llu KB)\nGry na dysku: %d%s",
+    [SM_L10N_USB_CONNECTED_SCANNING] = "Dysk zewnętrzny %s podłączony\nWolne: %llu,%llu z %llu,%llu GB (rozmiar bloku %llu KB)\nGry na dysku: %d%s",
     /* English: \nFor maximum performance, use a cluster size of no more than 64 KB */
     [SM_L10N_USB_CLUSTER_RECOMMENDATION] = "\nAby uzyskać maksymalną wydajność, użyj rozmiaru klastra nie większego niż 64 KB",
     /* English: External drive %s disconnected */
@@ -79,5 +79,5 @@ static const char *const g_pl_pl[SM_L10N_COUNT] = {
     /* English: Error in game %s:\n%s */
     [SM_L10N_GAME_ERROR] = "Błąd w grze %s:\n%s",
     /* English: External drive %s connected */
-    [SM_L10N_USB_CONNECTED] = "Dysk zewnętrzny %s podłączony.",
+    [SM_L10N_USB_CONNECTED] = "Dysk zewnętrzny %s podłączony",
 };
