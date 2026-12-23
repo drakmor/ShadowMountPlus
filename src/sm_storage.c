@@ -89,10 +89,14 @@ static int join_storage_path(const char *parent, const char *name,
   return 0;
 }
 
+typedef struct {
+  uint64_t unit, available;
+} storage_space_t;
+
 static int measure_storage_path(const char *path, uint64_t *size,
                                 uint64_t *file_count,
                                 sm_storage_cancel_fn cancel, void *ctx,
-                                bool allow_non_regular) {
+                                bool allow_non_regular, storage_space_t *space) {
   if (storage_operation_cancelled(cancel, ctx)) {
     errno = ECANCELED;
     return -1;
@@ -101,6 +105,17 @@ static int measure_storage_path(const char *path, uint64_t *size,
   struct stat st;
   if (lstat(path, &st) != 0)
     return -1;
+  if (space) {
+    // Account for per-file allocation slack and at least one block per directory.
+    uint64_t bytes = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+    uint64_t blocks = S_ISDIR(st.st_mode) ? 1 :
+        bytes / space->unit + (bytes % space->unit != 0);
+    if (blocks > space->available) {
+      errno = ENOSPC;
+      return -1;
+    }
+    space->available -= blocks;
+  }
   if (!S_ISDIR(st.st_mode)) {
     if (!S_ISREG(st.st_mode) && !allow_non_regular) {
       errno = EINVAL;
@@ -138,7 +153,7 @@ static int measure_storage_path(const char *path, uint64_t *size,
     char child[MAX_PATH];
     if (join_storage_path(path, entry->d_name, child) != 0 ||
         measure_storage_path(child, size, file_count, cancel, ctx,
-                             allow_non_regular) != 0) {
+                             allow_non_regular, space) != 0) {
       result = -1;
       break;
     }
@@ -169,7 +184,43 @@ int sm_storage_measure_path_progress(const char *path, uint64_t *size_out,
   *size_out = 0;
   *file_count_out = 0;
   return measure_storage_path(path, size_out, file_count_out, cancel, ctx,
-                              false);
+                              false, NULL);
+}
+
+int sm_storage_measure_move(const char *source, const char *destination,
+                            uint64_t *size_out, uint64_t *file_count_out,
+                            sm_storage_cancel_fn cancel, void *ctx) {
+  if (!source || !destination || !size_out || !file_count_out) {
+    errno = EINVAL;
+    return -1;
+  }
+  char parent[MAX_PATH];
+  if (strlcpy(parent, destination, sizeof(parent)) >= sizeof(parent)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  char *slash = strrchr(parent, '/');
+  if (!slash) {
+    errno = EINVAL;
+    return -1;
+  }
+  slash[slash == parent ? 1 : 0] = '\0';
+  struct stat src, dst;
+  if (lstat(source, &src) || stat(parent, &dst))
+    return -1;
+  // A rename within one filesystem needs no second copy.
+  if (src.st_dev == dst.st_dev)
+    return sm_storage_measure_path_progress(source, size_out, file_count_out, cancel, ctx);
+  struct statvfs fs;
+  if (statvfs(parent, &fs) != 0)
+    return -1;
+  storage_space_t space = {fs.f_frsize ? fs.f_frsize : fs.f_bsize, fs.f_bavail};
+  if (!space.unit || !fs.f_blocks) {
+    // Some network shares do not advertise capacity.
+    return sm_storage_measure_path_progress(source, size_out, file_count_out, cancel, ctx);
+  }
+  *size_out = *file_count_out = 0;
+  return measure_storage_path(source, size_out, file_count_out, cancel, ctx, false, &space);
 }
 
 int sm_storage_measure_delete_path_progress(
@@ -181,7 +232,7 @@ int sm_storage_measure_delete_path_progress(
   }
   *size_out = 0;
   *file_count_out = 0;
-  return measure_storage_path(path, size_out, file_count_out, cancel, ctx, true);
+  return measure_storage_path(path, size_out, file_count_out, cancel, ctx, true, NULL);
 }
 
 static int write_storage_buffer(int fd, const void *buffer, size_t size,

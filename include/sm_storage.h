@@ -15,6 +15,10 @@ int sm_storage_measure_path(const char *path, uint64_t *size_out);
 int sm_storage_measure_path_progress(const char *path, uint64_t *size_out,
                                      uint64_t *file_count_out,
                                      sm_storage_cancel_fn cancel, void *ctx);
+// Measure logical bytes for progress and check allocation on the target volume.
+int sm_storage_measure_move(const char *source, const char *destination,
+                            uint64_t *size_out, uint64_t *file_count_out,
+                            sm_storage_cancel_fn cancel, void *ctx);
 // Measure every non-directory entry for deletion; only regular files add bytes.
 int sm_storage_measure_delete_path_progress(
     const char *path, uint64_t *size_out, uint64_t *file_count_out,

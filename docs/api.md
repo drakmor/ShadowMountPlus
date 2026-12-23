@@ -363,7 +363,12 @@ cross-filesystem move enters
 `finalizing` and starts deleting the complete source, cancellation is rejected
 to avoid leaving the only source tree partially removed. A rescan is queued
 after success, cancellation or failure. Cross-filesystem moves delete the
-source only after copying the complete destination. A backing image
+source only after copying the complete destination. Before copying, Move
+checks available space using the destination allocation unit for each
+file when the volume reports capacity. This estimate cannot reserve space
+against concurrent writes. A successful move updates matching manual
+sources and their status records. Moving to SMB removes the local entry.
+A backing image
 shared by several titles is handled as one physical source.
 `unpack` uses the same worker and progress endpoint. It mounts the requested
 image read-only, copies the mounted game tree to `<destination_dir>/<TITLE_ID>`,

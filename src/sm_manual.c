@@ -77,7 +77,7 @@ bool sm_manual_normalize_path(const char *path, char out[MAX_PATH]) {
   return out[0] == '/' && out[1] != '\0';
 }
 
-static bool update_manual_list(const char *path, bool add,
+static bool update_manual_list(const char *path, bool add, const char *replacement,
                                bool *changed_out) {
   if (changed_out)
     *changed_out = false;
@@ -129,6 +129,7 @@ static bool update_manual_list(const char *path, bool add,
   }
 
   bool found = false;
+  bool destination_present = false;
   bool changed = false;
   int saved_errno = 0;
   char line[MAX_PATH + 64];
@@ -138,12 +139,16 @@ static bool update_manual_list(const char *path, bool add,
     char normalized[MAX_PATH + 64];
     (void)strlcpy(normalized, line, sizeof(normalized));
     trim_manual_line(normalized);
+    if (!truncated && replacement && strcmp(normalized, replacement) == 0)
+      destination_present = true;
     bool matches = !truncated && normalized[0] != '\0' &&
                    normalized[0] != '#' &&
                    strcmp(normalized, normalized_path) == 0;
     if (matches) {
       found = true;
       if (!add) {
+        if (!strchr(line, '\n'))
+          needs_separator = false;
         changed = true;
         continue;
       }
@@ -159,11 +164,12 @@ static bool update_manual_list(const char *path, bool add,
   if (in && ferror(in) && saved_errno == 0)
     saved_errno = errno;
 
-  if (saved_errno == 0 && add && !found) {
+  if (saved_errno == 0 && ((add && !found) ||
+                           (found && replacement && !destination_present))) {
     if (needs_separator && fputc('\n', out) == EOF)
       saved_errno = errno;
     if (saved_errno == 0 &&
-        fprintf(out, "%s\n", normalized_path) < 0) {
+        fprintf(out, "%s\n", replacement ? replacement : normalized_path) < 0) {
       saved_errno = errno;
     }
     if (saved_errno == 0)
@@ -205,11 +211,11 @@ static bool update_manual_list(const char *path, bool add,
 }
 
 bool sm_manual_add_path(const char *path, bool *changed_out) {
-  return update_manual_list(path, true, changed_out);
+  return update_manual_list(path, true, NULL, changed_out);
 }
 
 bool sm_manual_remove_path(const char *path, bool *changed_out) {
-  return update_manual_list(path, false, changed_out);
+  return update_manual_list(path, false, NULL, changed_out);
 }
 
 bool sm_manual_for_each_path(bool (*visit)(const char *path, void *ctx),
@@ -382,6 +388,34 @@ static bool write_manual_status(int entry_count) {
     return false;
   }
   return true;
+}
+
+bool sm_manual_move_path(const char *source, const char *destination) {
+  char from[MAX_PATH], to[MAX_PATH];
+  if (!sm_manual_normalize_path(source, from) ||
+      (destination && !sm_manual_normalize_path(destination, to))) {
+    errno = EINVAL;
+    return false;
+  }
+  bool changed;
+  if (!update_manual_list(from, false, destination ? to : NULL, &changed))
+    return false;
+  if (!changed)
+    return true;
+
+  int count = load_manual_status();
+  bool dirty = false;
+  for (int i = 0; i < count; ++i) {
+    manual_status_entry_t *entry = &g_manual_status_entries[i];
+    if (strcmp(entry->path, from) != 0)
+      continue;
+    if (destination)
+      strlcpy(entry->path, to, sizeof(entry->path));
+    else
+      entry->path[0] = '\0';
+    dirty = true;
+  }
+  return !dirty || write_manual_status(count);
 }
 
 static int find_manual_status_entry(int entry_count, const char *path,

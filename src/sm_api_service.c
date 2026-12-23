@@ -4207,6 +4207,10 @@ static void *storage_job_thread_main(void *arg) {
                              ? sm_storage_measure_delete_path_progress(
                                    source, &total_bytes, &total_files,
                                    storage_job_cancelled, job_ctx)
+                         : operation == GAME_STORAGE_MOVE
+                             ? sm_storage_measure_move(
+                                   source, destination, &total_bytes, &total_files,
+                                   storage_job_cancelled, job_ctx)
                              : sm_storage_measure_path_progress(
                                    measure_source, &total_bytes, &total_files,
                                    storage_job_cancelled, job_ctx);
@@ -4269,8 +4273,15 @@ static void *storage_job_thread_main(void *arg) {
         g_storage_job.processed_files = total_files;
         pthread_mutex_unlock(&g_storage_job.mutex);
       }
-      if (operation == GAME_STORAGE_MOVE)
+      if (operation == GAME_STORAGE_MOVE) {
         update_moved_source_links(source, destination);
+        if (!sm_smb_path(source) &&
+            !sm_manual_move_path(source, sm_smb_path(destination) ? NULL : destination)) {
+          status = errno ? errno : EIO;
+          log_debug("  [MANUAL] source moved but list update failed: %s -> %s (%s)",
+                    source, destination, strerror(status));
+        }
+      }
     }
   }
 
