@@ -271,7 +271,7 @@ static bool mount_and_install(const char *src_path, const char *title_id,
   char user_sce_sys[MAX_PATH];
   char src_sce_sys[MAX_PATH];
   char src_snd0[MAX_PATH];
-  char image_source_chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
+  SM_SCOPED_IMAGE_CHAIN image_source_chain = NULL;
   size_t image_source_count = 0;
   bool has_image_source = false;
   bool appmeta_missing = false;
@@ -285,6 +285,9 @@ static bool mount_and_install(const char *src_path, const char *title_id,
   snprintf(user_app_dir, sizeof(user_app_dir), "%s/%s", APP_BASE, title_id);
 
   if (is_under_image_mount_base(src_path)) {
+    image_source_chain = sm_image_chain_alloc();
+    if (!image_source_chain)
+      return false;
     image_source_count = resolve_image_source_chain_from_mount_cache(
         src_path, image_source_chain);
     has_image_source = image_source_count > 0;
@@ -482,7 +485,7 @@ void process_scan_candidates(const scan_candidate_t *candidates,
       continue;
     bool has_src_snd0 = false;
     bool use_app_install_all =
-        runtime_config().app_install_all_enabled && !c->in_app_db;
+        sm_config_options().app_install_all_enabled && !c->in_app_db;
     if (c->installed) {
       log_debug("  [ACTION] Remounting: %s", c->title_name);
     } else {

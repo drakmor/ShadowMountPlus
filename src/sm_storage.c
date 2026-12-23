@@ -1,4 +1,5 @@
 #include "sm_platform.h"
+#include "sm_thread.h"
 
 #include <dirent.h>
 
@@ -348,7 +349,7 @@ static int copy_file_read_ahead(int source_fd, int destination_fd, off_t source_
   }
   pthread_t reader;
   uint64_t started = monotonic_time_us(), write_us = 0, wait_us = 0, bytes = 0;
-  if (pthread_create(&reader, NULL, storage_read_ahead_thread, &state)) {
+  if (sm_thread_create(&reader, false, storage_read_ahead_thread, &state)) {
     pthread_cond_destroy(&state.cond);
     pthread_mutex_destroy(&state.mutex);
     free(second);
@@ -638,8 +639,9 @@ static int copy_storage_path(const char *source, const char *destination,
   storage_pending_files_t child_pending = {0};
   pending = destination_dir ? &child_pending : NULL;
 #endif
-  int result = 0;
-  for (;;) {
+  char (*paths)[MAX_PATH] = malloc(2 * sizeof(*paths));
+  int result = paths ? 0 : -1;
+  while (result == 0) {
     errno = 0;
     struct dirent *entry = readdir(dir);
     if (!entry) {
@@ -649,17 +651,16 @@ static int copy_storage_path(const char *source, const char *destination,
     }
     if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
       continue;
-    char source_child[MAX_PATH];
-    char destination_child[MAX_PATH];
-    if (join_storage_path(source, entry->d_name, source_child) != 0 ||
-        join_storage_path(destination, entry->d_name, destination_child) != 0 ||
-        copy_storage_path(source_child, destination_child, buffer, progress,
+    if (join_storage_path(source, entry->d_name, paths[0]) != 0 ||
+        join_storage_path(destination, entry->d_name, paths[1]) != 0 ||
+        copy_storage_path(paths[0], paths[1], buffer, progress,
                           cancel, ctx, pending) != 0) {
       result = -1;
       break;
     }
   }
   int saved_errno = result != 0 ? errno : 0;
+  free(paths);
 #ifdef SM_VFS_ENABLED
   if (finish_pending_files(pending, saved_errno, progress, cancel, ctx) != 0 && !result) {
     result = -1;

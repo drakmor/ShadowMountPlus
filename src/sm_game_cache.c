@@ -185,7 +185,7 @@ void cache_game_entry(const char *path, const char *title_id,
 }
 
 static void prune_game_cache_entries(const char *root) {
-  const bool auto_remove = runtime_config().auto_remove_missing_games;
+  const bool auto_remove = sm_config_options().auto_remove_missing_games;
 
   pthread_mutex_lock(&g_game_cache_mutex);
   for (int k = 0; k < MAX_PENDING; k++) {
@@ -328,7 +328,7 @@ static void reconcile_missing_game_cache(
 }
 
 void reconcile_missing_app_db_games(void) {
-  const runtime_config_t cfg = runtime_config();
+  const sm_config_options_t cfg = sm_config_options();
   if (!cfg.auto_remove_missing_games)
     return;
 

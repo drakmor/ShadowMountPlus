@@ -251,12 +251,68 @@ void ensure_runtime_config_ready(void) {
   (void)pthread_once(&g_runtime_init_once, init_runtime_config);
 }
 
-runtime_config_t runtime_config(void) {
+void sm_config_snapshot_copy(runtime_config_t *out) {
   ensure_runtime_config_ready();
   pthread_mutex_lock(&g_runtime_state_mutex);
-  runtime_config_t cfg = g_runtime_state.cfg;
+  *out = g_runtime_state.cfg;
   pthread_mutex_unlock(&g_runtime_state_mutex);
-  return cfg;
+}
+
+runtime_config_t *sm_config_snapshot_new(void) {
+  runtime_config_t *snapshot = malloc(sizeof(*snapshot));
+  if (snapshot)
+    sm_config_snapshot_copy(snapshot);
+  return snapshot;
+}
+
+sm_config_options_t sm_config_options(void) {
+  ensure_runtime_config_ready();
+  pthread_mutex_lock(&g_runtime_state_mutex);
+  const runtime_config_t *cfg = &g_runtime_state.cfg;
+  sm_config_options_t options = {
+      .api_enabled = cfg->api_enabled,
+      .debug_enabled = cfg->debug_enabled,
+      .quiet_mode = cfg->quiet_mode,
+      .mount_read_only = cfg->mount_read_only,
+      .force_mount = cfg->force_mount,
+      .persistent_image_mounts = cfg->persistent_image_mounts,
+      .app_install_all_enabled = cfg->app_install_all_enabled,
+      .auto_remove_missing_games = cfg->auto_remove_missing_games,
+      .auto_remove_games_with_dlc = cfg->auto_remove_games_with_dlc,
+      .backport_fakelib_enabled = cfg->backport_fakelib_enabled,
+      .update_emulators_enabled = cfg->update_emulators_enabled,
+      .auto_update_ampr_enabled = cfg->auto_update_ampr_enabled,
+      .api_port = cfg->api_port,
+      .fakelib_default_mode = cfg->fakelib_default_mode,
+      .scan_depth = cfg->scan_depth,
+      .scan_interval_us = cfg->scan_interval_us,
+      .stability_wait_seconds = cfg->stability_wait_seconds,
+      .auto_remove_missing_delay_seconds = cfg->auto_remove_missing_delay_seconds,
+      .fan_target_temperature_c = cfg->fan_target_temperature_c,
+      .language_id = cfg->language_id,
+      .exfat_backend = cfg->exfat_backend,
+      .ufs_backend = cfg->ufs_backend,
+      .nested_pfs_index_cache_enabled = cfg->nested_pfs_index_cache_enabled,
+      .lvd_sector_exfat = cfg->lvd_sector_exfat,
+      .lvd_sector_ufs = cfg->lvd_sector_ufs,
+      .lvd_sector_pfs = cfg->lvd_sector_pfs,
+      .md_sector_exfat = cfg->md_sector_exfat,
+      .md_sector_ufs = cfg->md_sector_ufs,
+  };
+  memcpy(options.api_bind_address, cfg->api_bind_address,
+         sizeof(options.api_bind_address));
+  pthread_mutex_unlock(&g_runtime_state_mutex);
+  return options;
+}
+
+bool sm_config_ampr_settings(char url[MAX_PATH], char emulators_path[MAX_PATH]) {
+  ensure_runtime_config_ready();
+  pthread_mutex_lock(&g_runtime_state_mutex);
+  bool enabled = g_runtime_state.cfg.auto_update_ampr_enabled;
+  strlcpy(url, g_runtime_state.cfg.ampr_update_url, MAX_PATH);
+  strlcpy(emulators_path, g_runtime_state.cfg.emulators_path, MAX_PATH);
+  pthread_mutex_unlock(&g_runtime_state_mutex);
+  return enabled;
 }
 
 bool sm_config_debug_enabled(void) {
@@ -341,7 +397,7 @@ bool get_custom_scan_path(int index, char path_out[MAX_PATH]) {
 }
 
 uint32_t get_scan_depth_for_root(const char *scan_path) {
-  uint32_t scan_depth = runtime_config().scan_depth;
+  uint32_t scan_depth = sm_config_options().scan_depth;
   if (scan_depth < MIN_SCAN_DEPTH)
     scan_depth = MIN_SCAN_DEPTH;
   if (is_pfsc_image_mount_base_or_child(scan_path))

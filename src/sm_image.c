@@ -98,7 +98,7 @@ typedef struct {
 } image_mount_profile_t;
 
 static image_mount_profile_t
-get_image_mount_profile(const runtime_config_t *cfg, const char *file_path,
+get_image_mount_profile(const sm_config_options_t *cfg, const char *file_path,
                         image_fs_type_t fs_type) {
   bool optimized_source = path_matches_root_or_child(file_path, "/data") ||
                           path_matches_root_or_child(file_path, "/user");
@@ -122,7 +122,7 @@ static bool should_prepare_nested_backing_cache(
 }
 
 static uint32_t get_lvd_sector_size_fallback(image_fs_type_t fs_type) {
-  const runtime_config_t cfg = runtime_config();
+  const sm_config_options_t cfg = sm_config_options();
   switch (fs_type) {
   case IMAGE_FS_UFS:
     return cfg.lvd_sector_ufs;
@@ -180,7 +180,7 @@ static uint32_t get_lvd_secondary_unit(image_fs_type_t fs_type,
 }
 
 static uint32_t get_md_sector_size(image_fs_type_t fs_type) {
-  const runtime_config_t cfg = runtime_config();
+  const sm_config_options_t cfg = sm_config_options();
   uint32_t fallback = 0;
   switch (fs_type) {
   case IMAGE_FS_UFS:
@@ -824,7 +824,7 @@ static void ensure_mount_dirs(const char *mount_point) {
   mkdir(mount_point, 0777);
 }
 
-static attach_backend_t select_image_backend(const runtime_config_t *cfg,
+static attach_backend_t select_image_backend(const sm_config_options_t *cfg,
                                              image_fs_type_t fs_type) {
   if (fs_type == IMAGE_FS_EXFAT)
     return cfg->exfat_backend;
@@ -1123,7 +1123,7 @@ static bool validate_mounted_image(const char *file_path, uint64_t generation,
 bool mount_image_with_mode(const char *file_path, image_fs_type_t fs_type,
                            const bool *mount_read_only_override) {
   sm_error_clear();
-  const runtime_config_t cfg = runtime_config();
+  const sm_config_options_t cfg = sm_config_options();
   bool mount_read_only = cfg.mount_read_only;
   bool mount_mode_overridden = false;
   bool request_mode_overridden = mount_read_only_override != NULL;

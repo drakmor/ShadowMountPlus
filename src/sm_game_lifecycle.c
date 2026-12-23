@@ -1,4 +1,5 @@
 #include "sm_platform.h"
+#include "sm_thread.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -1188,7 +1189,7 @@ bool start_game_lifecycle_watcher(void) {
   pthread_mutex_unlock(&g_game_lifecycle_start_mutex);
 
   int rc =
-      pthread_create(&g_game_lifecycle_thread, NULL, game_lifecycle_watcher_main,
+      sm_thread_create(&g_game_lifecycle_thread, false, game_lifecycle_watcher_main,
                      NULL);
   if (rc != 0) {
     log_debug("  [GAME] watcher start failed: %s", strerror(rc));

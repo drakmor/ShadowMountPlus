@@ -524,7 +524,7 @@ static void cleanup_kstuff_noautomount_file(void) {
 }
 
 static void stop_conflicting_backpork(void) {
-  if (!runtime_config().backport_fakelib_enabled)
+  if (!sm_config_options().backport_fakelib_enabled)
     return;
 
   const char *names[] = {BACKPORK_PROCESS_NAME, BACKPORK_PROCESS_NAME_ALT};
@@ -614,7 +614,7 @@ int main(void) {
       SHADOWMOUNT_VERSION, firmware_version, SHADOWMOUNT_BUILD_TIME);
   if (restarted_previous_instance)
     log_debug("[RESTART] Previous instance stopped, continuing startup");
-  const runtime_config_t startup_cfg = runtime_config();
+  const sm_config_options_t startup_cfg = sm_config_options();
   sm_notifications_init();
   if (!wait_for_kstuff_ready()) {
     log_debug("[SHUTDOWN] stop requested while waiting for kstuff");

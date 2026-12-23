@@ -1,5 +1,6 @@
 #include "host_platform.h"
 #include "sm_pkg_native.h"
+#include "sm_thread.h"
 #include "sm_pkg_server.h"
 #include "pkg_types.inc"
 
@@ -75,6 +76,14 @@ const char *sm_pkg_server_host(sm_pkg_server_t *s) {
 
 int sceAppInstUtilInstallByPackage(sm_pkg_native_metadata_t *metadata,
                                   sm_pkg_native_info_t *info, sm_pkg_native_playgo_t *playgo) {
+#ifdef __linux__
+  pthread_attr_t attr;
+  size_t size;
+  assert(pthread_getattr_np(pthread_self(), &attr) == 0);
+  assert(pthread_attr_getstacksize(&attr, &size) == 0);
+  assert(size >= SM_THREAD_STACK_SIZE);
+  assert(pthread_attr_destroy(&attr) == 0);
+#endif
   assert(playgo && !strcmp(metadata->uri, expected_uri));
   assert(storage_job_is_active(g_storage_job.state));
   assert(!strcmp(storage_job_state_name(g_storage_job.state), "installing"));
@@ -112,7 +121,10 @@ static void finish_storage_job(uint64_t id, int status, bool queued, const char 
   result = status;
 }
 
+static bool fail_allocation;
+#define calloc(n, size) (fail_allocation ? NULL : calloc(n, size))
 #include "pkg_worker.inc"
+#undef calloc
 
 static void install(pkg_kind_t kind, const char *path, const char *uri, int expected) {
   expected_uri = uri;
@@ -132,7 +144,7 @@ static void install(pkg_kind_t kind, const char *path, const char *uri, int expe
   }
   strlcpy(g_storage_job.stream_token, "test", sizeof(g_storage_job.stream_token));
   package_install_thread((void *)(uintptr_t)1);
-  assert(result == expected && submissions == before + !cancel_before_submit);
+  assert(result == expected && submissions == before + (!cancel_before_submit && !fail_allocation));
   assert(g_storage_job.pkg_queue_count == (queued && expected != 0));
 }
 
@@ -149,6 +161,16 @@ int main(void) {
   g_storage_job.pkg_server_port = 5678;
   install(PKG_KIND_PATCH, "pc.pkg", "http://localhost:5678/test/pc.pkg", 0);
   assert(server_starts == 1);
+  pkg_job_context_t ctx = {.server = &server};
+  char uri[sizeof("http://localhost:1234/test/a%20b")];
+  assert(prepare_package_uri(&ctx, "a b", "smb://nas/a b", 42, "test",
+                             1234, uri, sizeof(uri)) == 0);
+  assert(!strcmp(uri, "http://localhost:1234/test/a%20b"));
+  assert(prepare_package_uri(&ctx, "a b", "smb://nas/a b", 42, "test",
+                             1234, uri, sizeof(uri) - 1) == ENAMETOOLONG);
+  fail_allocation = true;
+  install(PKG_KIND_PATCH, "/data/p.pkg", "/user/data/p.pkg", ENOMEM);
+  fail_allocation = false;
   cancel_before_submit = true;
   install(PKG_KIND_PATCH, "/data/p.pkg", "/user/data/p.pkg", ECANCELED);
   cancel_before_submit = false;

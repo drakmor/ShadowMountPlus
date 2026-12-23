@@ -33,7 +33,44 @@ bool sm_config_write_web_settings(bool debug_enabled, bool quiet_mode,
                                   size_t scan_path_count,
                                   sm_fakelib_mode_t fakelib_default_mode);
 // Return a coherent caller-owned copy of the current runtime configuration.
-runtime_config_t runtime_config(void);
+void sm_config_snapshot_copy(runtime_config_t *out);
+// Common settings without paths or per-title rule tables. All fields are
+// captured together, even when the scanner publishes a new configuration.
+typedef struct {
+  bool api_enabled;
+  bool debug_enabled;
+  bool quiet_mode;
+  bool mount_read_only;
+  bool force_mount;
+  bool persistent_image_mounts;
+  bool app_install_all_enabled;
+  bool auto_remove_missing_games;
+  bool auto_remove_games_with_dlc;
+  bool backport_fakelib_enabled;
+  bool update_emulators_enabled;
+  bool auto_update_ampr_enabled;
+  char api_bind_address[MAX_API_BIND_ADDRESS];
+  uint32_t api_port;
+  sm_fakelib_mode_t fakelib_default_mode;
+  uint32_t scan_depth;
+  uint32_t scan_interval_us;
+  uint32_t stability_wait_seconds;
+  uint32_t auto_remove_missing_delay_seconds;
+  uint32_t fan_target_temperature_c;
+  int32_t language_id;
+  attach_backend_t exfat_backend;
+  attach_backend_t ufs_backend;
+  bool nested_pfs_index_cache_enabled;
+  uint32_t lvd_sector_exfat;
+  uint32_t lvd_sector_ufs;
+  uint32_t lvd_sector_pfs;
+  uint32_t md_sector_exfat;
+  uint32_t md_sector_ufs;
+} sm_config_options_t;
+sm_config_options_t sm_config_options(void);
+bool sm_config_ampr_settings(char url[MAX_PATH], char emulators_path[MAX_PATH]);
+// The caller owns the full snapshot and must free it.
+runtime_config_t *sm_config_snapshot_new(void);
 // Hot-path flags: avoid copying the full configuration and rule tables.
 bool sm_config_debug_enabled(void);
 bool sm_config_quiet_mode(void);

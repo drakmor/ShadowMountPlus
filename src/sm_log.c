@@ -133,10 +133,8 @@ static bool build_notification_metadata(char *created_at,
 }
 
 static bool send_rich_notification(const char *message) {
-  char escaped_message[4096];
   char escaped_version[128];
   char escaped_action[256];
-  char payload[8192];
   char created_at[32];
   char notification_id[32];
 
@@ -150,21 +148,29 @@ static bool send_rich_notification(const char *message) {
   if (!notifications_ready)
     return false;
 
-  escaped_message[0] = '\0';
+  struct {
+    char escaped_message[4096];
+    char payload[8192];
+  } *buffers = malloc(sizeof(*buffers));
+  if (!buffers)
+    return false;
+  buffers->escaped_message[0] = '\0';
   escaped_version[0] = '\0';
   escaped_action[0] = '\0';
-  append_json_escaped(escaped_message, sizeof(escaped_message), message);
+  append_json_escaped(buffers->escaped_message,
+                      sizeof(buffers->escaped_message), message);
   append_json_escaped(escaped_version, sizeof(escaped_version),
                       SHADOWMOUNT_VERSION);
   append_json_escaped(escaped_action, sizeof(escaped_action),
                       sm_l10n_get(SM_L10N_ACTION_DEBUG_SETTINGS));
   if (!build_notification_metadata(created_at, notification_id,
                                    sizeof(notification_id))) {
+    free(buffers);
     return false;
   }
 
   int len = snprintf(
-      payload, sizeof(payload),
+      buffers->payload, sizeof(buffers->payload),
       "{\n"
       "  \"rawData\": {\n"
       "    \"viewTemplateType\": \"InteractiveToastTemplateB\",\n"
@@ -218,13 +224,16 @@ static bool send_rich_notification(const char *message) {
       "  \"createdDateTime\": \"%s\",\n"
       "  \"localNotificationId\": \"%s\"\n"
       "}",
-      escaped_message, escaped_version, escaped_action, escaped_message,
-      created_at, notification_id);
-  if (len < 0 || (size_t)len >= sizeof(payload))
+      buffers->escaped_message, escaped_version, escaped_action,
+      buffers->escaped_message, created_at, notification_id);
+  if (len < 0 || (size_t)len >= sizeof(buffers->payload)) {
+    free(buffers);
     return false;
+  }
 
   int rc = sceNotificationSend(SCE_NOTIFICATION_LOCAL_USER_ID_SYSTEM, true,
-                               payload);
+                               buffers->payload);
+  free(buffers);
   return rc == 0;
 }
 

@@ -254,9 +254,10 @@ bool write_mount_image_link(const char *title_id, const char *image_path) {
       image_path[0] == '\0') {
     return false;
   }
-  char chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH] = {{0}};
-  (void)strlcpy(chain[0], image_path, sizeof(chain[0]));
-  return write_mount_image_chain(title_id, chain, 1);
+  title_link_paths_t paths;
+  build_title_link_paths(title_id, &paths);
+  const char *lines[] = {image_path};
+  return write_link_lines_atomic(paths.mount_image_link, lines, 1);
 }
 
 bool read_mount_image_chain(
@@ -1252,6 +1253,11 @@ static int copy_dir_impl(const char *src, const char *dst, bool set_mode,
   DIR *d = opendir(src);
   if (!d)
     return -1;
+  char (*paths)[MAX_PATH] = malloc(2 * sizeof(*paths));
+  if (!paths) {
+    ret = -1;
+    goto cleanup;
+  }
   if (mkdir(dst, set_mode ? mode : 0777) != 0) {
     if (errno != EEXIST) {
       ret = -1;
@@ -1268,7 +1274,7 @@ static int copy_dir_impl(const char *src, const char *dst, bool set_mode,
       goto cleanup;
     }
   }
-  char ss[MAX_PATH], dd[MAX_PATH];
+  char *ss = paths[0], *dd = paths[1];
   struct stat st;
   struct stat lst;
   while (true) {
@@ -1281,10 +1287,10 @@ static int copy_dir_impl(const char *src, const char *dst, bool set_mode,
     }
     if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
       continue;
-    int src_written = snprintf(ss, sizeof(ss), "%s/%s", src, e->d_name);
-    int dst_written = snprintf(dd, sizeof(dd), "%s/%s", dst, e->d_name);
-    if (src_written < 0 || (size_t)src_written >= sizeof(ss) ||
-        dst_written < 0 || (size_t)dst_written >= sizeof(dd)) {
+    int src_written = snprintf(ss, MAX_PATH, "%s/%s", src, e->d_name);
+    int dst_written = snprintf(dd, MAX_PATH, "%s/%s", dst, e->d_name);
+    if (src_written < 0 || (size_t)src_written >= MAX_PATH ||
+        dst_written < 0 || (size_t)dst_written >= MAX_PATH) {
       errno = ENAMETOOLONG;
       ret = -1;
       break;
@@ -1344,6 +1350,7 @@ static int copy_dir_impl(const char *src, const char *dst, bool set_mode,
   }
 cleanup:
   saved_errno = ret != 0 ? errno : 0;
+  free(paths);
   if (d && closedir(d) != 0 && ret == 0) {
     ret = -1;
     saved_errno = errno;

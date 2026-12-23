@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "sm_platform.h"
+#include "sm_thread.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -65,6 +66,7 @@ struct sm_pkg_server {
 typedef struct {
   sm_pkg_server_t *server;
   int fd;
+  char request[SM_PKG_SERVER_REQUEST_MAX + 1];
 } sm_pkg_server_worker_arg_t;
 
 typedef struct {
@@ -137,7 +139,7 @@ static bool start_read_ahead(sm_pkg_read_ahead_t *state) {
     free(state->blocks[1].data);
     return false;
   }
-  if (pthread_create(&state->thread, NULL, read_ahead_worker, state) == 0) return true;
+  if (sm_thread_create(&state->thread, false, read_ahead_worker, state) == 0) return true;
   pthread_cond_destroy(&state->cond);
   pthread_mutex_destroy(&state->mutex);
   free(state->blocks[1].data);
@@ -618,7 +620,6 @@ static void *worker(void *opaque) {
   sm_pkg_server_t *server = argument->server;
   int fd = argument->fd;
   int slot = -1;
-  free(argument);
   pthread_mutex_lock(&server->mutex);
   for (int i = 0; i < SM_PKG_SERVER_MAX_CONNECTIONS; i++) {
     if (server->connections[i] < 0) {
@@ -629,6 +630,7 @@ static void *worker(void *opaque) {
   }
   pthread_mutex_unlock(&server->mutex);
   if (slot < 0) {
+    free(argument);
     close(fd);
     retire_worker(server);
     return NULL;
@@ -637,7 +639,7 @@ static void *worker(void *opaque) {
   (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
-  char request[SM_PKG_SERVER_REQUEST_MAX + 1];
+  char *request = argument->request;
   size_t used = 0;
   request[0] = 0;
   while (server->running && used < SM_PKG_SERVER_REQUEST_MAX) {
@@ -696,6 +698,7 @@ static void *worker(void *opaque) {
     request[used] = '\0';
   }
 
+  free(argument);
   pthread_mutex_lock(&server->mutex);
   if (slot >= 0)
     server->connections[slot] = -1;
@@ -759,13 +762,12 @@ static void *listener(void *opaque) {
     argument->server = server;
     argument->fd = fd;
     pthread_t thread;
-    if (pthread_create(&thread, NULL, worker, argument) != 0) {
+    if (sm_thread_create(&thread, true, worker, argument) != 0) {
       retire_worker(server);
       free(argument);
       close(fd);
       continue;
     }
-    (void)pthread_detach(thread);
   }
   if (atomic_exchange(&server->running, false)) {
     log_debug("  [PKG] listener lost during transfer");
@@ -875,7 +877,7 @@ static int start_server(sm_pkg_server_t **out, const char *pkg_path, uint64_t si
   (void)inet_ntop(AF_INET, &host, server->host, sizeof(server->host));
   server->running = true;
   server->last_request_us = monotonic_time_us();
-  int thread_result = pthread_create(&server->listener, NULL, listener, server);
+  int thread_result = sm_thread_create(&server->listener, false, listener, server);
   if (thread_result != 0) {
     close(server->listen_fd);
     if (server->pkg_fd >= 0) close(server->pkg_fd);

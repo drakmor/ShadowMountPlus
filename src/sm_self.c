@@ -174,15 +174,21 @@ bool sm_self_read_original_filename(const char *path, char out[MAX_PATH]) {
   if (fd < 0)
     return false;
   struct stat st, after;
-  executable_reader_t reader = {.fd = fd};
   bool valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
   if (valid) {
-    reader.size = (uint64_t)st.st_size;
-    valid = read_executable_filename(&reader, out) && fstat(fd, &after) == 0 &&
+    executable_reader_t *reader = calloc(1, sizeof(*reader));
+    if (!reader) {
+      close(fd);
+      return false;
+    }
+    reader->fd = fd;
+    reader->size = (uint64_t)st.st_size;
+    valid = read_executable_filename(reader, out) && fstat(fd, &after) == 0 &&
             st.st_size == after.st_size && st.st_mtim.tv_sec == after.st_mtim.tv_sec &&
             st.st_mtim.tv_nsec == after.st_mtim.tv_nsec &&
             st.st_ctim.tv_sec == after.st_ctim.tv_sec &&
             st.st_ctim.tv_nsec == after.st_ctim.tv_nsec;
+    free(reader);
   }
   close(fd);
   if (!valid)

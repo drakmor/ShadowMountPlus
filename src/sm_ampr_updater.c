@@ -1,4 +1,5 @@
 #include "sm_platform.h"
+#include "sm_thread.h"
 
 #include <pthread.h>
 #include <sys/time.h>
@@ -106,22 +107,19 @@ static bool ampr_update_busy(void) {
 }
 
 static void snapshot_update_config(ampr_update_config_t *snapshot) {
-  const runtime_config_t cfg = runtime_config();
-  snapshot->enabled = cfg.auto_update_ampr_enabled;
+  snapshot->enabled = sm_config_ampr_settings(snapshot->url,
+                                               snapshot->emulators_path);
   snapshot->generation = g_ampr_updater.config_generation;
-  (void)strlcpy(snapshot->url, cfg.ampr_update_url, sizeof(snapshot->url));
-  (void)strlcpy(snapshot->emulators_path, cfg.emulators_path,
-                sizeof(snapshot->emulators_path));
 }
 
 static bool
 update_snapshot_is_current_locked(const ampr_update_config_t *snapshot) {
-  const runtime_config_t cfg = runtime_config();
+  ampr_update_config_t current;
+  snapshot_update_config(&current);
   return !g_ampr_updater.stop_requested && !runtime_sleep_mode_active() &&
-         snapshot->generation == g_ampr_updater.config_generation &&
-         cfg.auto_update_ampr_enabled &&
-         strcmp(snapshot->url, cfg.ampr_update_url) == 0 &&
-         strcmp(snapshot->emulators_path, cfg.emulators_path) == 0;
+         snapshot->generation == current.generation && current.enabled &&
+         strcmp(snapshot->url, current.url) == 0 &&
+         strcmp(snapshot->emulators_path, current.emulators_path) == 0;
 }
 
 static bool update_snapshot_is_current(const ampr_update_config_t *snapshot) {
@@ -950,7 +948,7 @@ bool sm_ampr_updater_start(void) {
   g_ampr_updater.wake_requested = true;
   g_ampr_updater.config_generation++;
   g_ampr_updater.active_request_id = -1;
-  int rc = pthread_create(&g_ampr_updater.thread, NULL,
+  int rc = sm_thread_create(&g_ampr_updater.thread, false,
                           ampr_updater_thread_main, NULL);
   if (rc != 0) {
     g_ampr_updater.wake_requested = false;
@@ -993,7 +991,7 @@ void sm_ampr_updater_on_sleep_change(bool active) {
     return;
   }
 
-  bool update_enabled = runtime_config().auto_update_ampr_enabled;
+  bool update_enabled = sm_config_options().auto_update_ampr_enabled;
   if (!update_enabled && g_ampr_updater.active_request_id < 0) {
     pthread_mutex_unlock(&g_ampr_updater.mutex);
     return;

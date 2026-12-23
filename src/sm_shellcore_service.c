@@ -1,4 +1,5 @@
 #include "sm_platform.h"
+#include "sm_thread.h"
 #include "sm_listener.h"
 
 #include <stddef.h>
@@ -380,7 +381,9 @@ static bool prepare_image_source(const char *title_id,
   if (!is_under_image_mount_base(runtime_source))
     return false;
 
-  char image_chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
+  SM_SCOPED_IMAGE_CHAIN image_chain = sm_image_chain_alloc();
+  if (!image_chain)
+    return false;
   size_t image_count = 0;
   if (!read_mount_image_chain(title_id, image_chain, &image_count))
     return false;
@@ -427,7 +430,9 @@ static bool resumed_runtime_source_ready(const char *title_id,
   if (!is_under_image_mount_base(runtime_source))
     return true;
 
-  char image_chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
+  SM_SCOPED_IMAGE_CHAIN image_chain = sm_image_chain_alloc();
+  if (!image_chain)
+    return false;
   size_t image_count = 0;
   if (!read_mount_image_chain(title_id, image_chain, &image_count) ||
       image_count == 0) {
@@ -615,7 +620,9 @@ static bool title_runtime_is_protected(const char *title_id,
   if (sm_shellcore_title_is_protected(title_id) ||
       sm_shellcore_source_is_protected(source_path))
     return true;
-  char chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
+  SM_SCOPED_IMAGE_CHAIN chain = sm_image_chain_alloc();
+  if (!chain)
+    return true;
   size_t count = 0;
   if (!read_mount_image_chain(title_id, chain, &count))
     return is_under_image_mount_base(source_path);
@@ -687,7 +694,9 @@ static bool image_chain_contains(
 }
 
 static bool release_backing_image(const char *title_id) {
-  char image_chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
+  SM_SCOPED_IMAGE_CHAIN image_chain = sm_image_chain_alloc();
+  if (!image_chain)
+    return false;
   size_t image_count = 0;
   if (!read_mount_image_chain(title_id, image_chain, &image_count))
     return true;
@@ -704,8 +713,10 @@ static bool release_backing_image(const char *title_id) {
   pthread_mutex_unlock(&g_service.mutex);
 
   bool retained[MAX_IMAGE_CHAIN_DEPTH] = {false};
+  SM_SCOPED_IMAGE_CHAIN chain = count ? sm_image_chain_alloc() : NULL;
+  if (count && !chain)
+    return false;
   for (size_t i = 0; i < count; ++i) {
-    char chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
     size_t layers = 0;
     if (!read_mount_image_chain(others[i], chain, &layers))
       continue;
@@ -1003,13 +1014,14 @@ bool sm_shellcore_background_work_blocked(void) {
     return blocked;
 
   char runtime_path[MAX_PATH];
-  char chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
   size_t count = 0;
   // Never permit cleanup with an unknown backing chain for an active image.
   if (!read_mount_link(title_id, runtime_path, sizeof(runtime_path)))
     return managed;
-  return is_under_image_mount_base(runtime_path) &&
-         (!read_mount_image_chain(title_id, chain, &count) || count == 0);
+  if (!is_under_image_mount_base(runtime_path))
+    return false;
+  SM_SCOPED_IMAGE_CHAIN chain = sm_image_chain_alloc();
+  return !chain || !read_mount_image_chain(title_id, chain, &count) || count == 0;
 }
 
 static size_t snapshot_protected_titles(char titles[4][MAX_TITLE_ID]) {
@@ -1060,6 +1072,9 @@ bool sm_shellcore_source_is_protected(const char *path) {
     return true;
   char titles[4][MAX_TITLE_ID];
   size_t count = snapshot_protected_titles(titles);
+  SM_SCOPED_IMAGE_CHAIN chain = count ? sm_image_chain_alloc() : NULL;
+  if (count && !chain)
+    return true;
   for (size_t i = 0; i < count; ++i) {
     char runtime_path[MAX_PATH];
     if (!read_mount_link(titles[i], runtime_path, sizeof(runtime_path))) {
@@ -1069,7 +1084,6 @@ bool sm_shellcore_source_is_protected(const char *path) {
     }
     if (paths_overlap(path, runtime_path))
       return true;
-    char chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
     size_t layers = 0;
     if (!read_mount_image_chain(titles[i], chain, &layers) || layers == 0) {
       if (is_under_image_mount_base(runtime_path))
@@ -1435,7 +1449,7 @@ bool sm_shellcore_service_start(void) {
   g_service.pending_sandbox_ready_handled = false;
   g_service.external_mutation_in_progress = false;
   g_service.releasing_title_id[0] = '\0';
-  int rc = pthread_create(&g_service.thread, NULL, service_thread_main, NULL);
+  int rc = sm_thread_create(&g_service.thread, false, service_thread_main, NULL);
   if (rc != 0) {
     close(fd);
     g_service.listen_fd = -1;

@@ -100,6 +100,18 @@ typedef struct {
   char base_path[MAX_PATH];
 } fakelib_cache_context_t;
 
+// A cache comparison needs both sets of paths at once (over 8 KiB).
+typedef struct {
+  fakelib_cache_context_t context;
+  fakelib_cache_manifest_t manifest;
+} fakelib_cache_workspace_t;
+
+static inline void free_cache_workspace(fakelib_cache_workspace_t **work) {
+  int saved_errno = errno;
+  free(*work);
+  errno = saved_errno;
+}
+
 typedef enum {
   FAKELIB_SOURCE_NONE = 0,
   FAKELIB_SOURCE_COMPOSABLE,
@@ -115,7 +127,7 @@ static bool fakelib_session_active(void) {
 }
 
 bool sm_fakelib_game_feature_enabled(void) {
-  return runtime_config().backport_fakelib_enabled;
+  return sm_config_options().backport_fakelib_enabled;
 }
 
 bool sm_fakelib_source_is_in_use(const char *path) {
@@ -858,18 +870,12 @@ static void cache_signature_add(fakelib_cache_signature_t *signature,
   signature->entry_count++;
 }
 
-static bool compute_tree_signature(const char *root, const char *relative_root,
+// Append one component at a time in the caller's path buffer. Recursion
+// needs only the length to restore the parent and the relative name offset.
+static bool compute_tree_signature(char path[MAX_PATH], size_t length,
+                                   size_t relative_start,
                                    fakelib_cache_signature_t *signature) {
-  char directory_path[MAX_PATH];
-  int written = relative_root[0] == '\0'
-                    ? snprintf(directory_path, sizeof(directory_path), "%s",
-                               root)
-                    : snprintf(directory_path, sizeof(directory_path), "%s/%s",
-                               root, relative_root);
-  if (written <= 0 || (size_t)written >= sizeof(directory_path))
-    return false;
-
-  DIR *d = opendir(directory_path);
+  DIR *d = opendir(path);
   if (!d)
     return false;
 
@@ -888,31 +894,20 @@ static bool compute_tree_signature(const char *root, const char *relative_root,
       continue;
     }
 
-    char relative_path[MAX_PATH];
-    char full_path[MAX_PATH];
-    int relative_len =
-        relative_root[0] == '\0'
-            ? snprintf(relative_path, sizeof(relative_path), "%s",
-                       entry->d_name)
-            : snprintf(relative_path, sizeof(relative_path), "%s/%s",
-                       relative_root, entry->d_name);
-    int full_len = snprintf(full_path, sizeof(full_path), "%s/%s", root,
-                            relative_path);
-    if (relative_len <= 0 ||
-        (size_t)relative_len >= sizeof(relative_path) || full_len <= 0 ||
-        (size_t)full_len >= sizeof(full_path)) {
+    int added = snprintf(path + length, MAX_PATH - length, "/%s", entry->d_name);
+    if (added <= 0 || (size_t)added >= MAX_PATH - length) {
       ok = false;
       break;
     }
 
     struct stat lst;
     struct stat st;
-    if (lstat(full_path, &lst) != 0) {
+    if (lstat(path, &lst) != 0) {
       ok = false;
       break;
     }
     if (S_ISLNK(lst.st_mode)) {
-      if (stat(full_path, &st) != 0 || S_ISDIR(st.st_mode)) {
+      if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) {
         ok = false;
         break;
       }
@@ -923,13 +918,15 @@ static bool compute_tree_signature(const char *root, const char *relative_root,
       ok = false;
       break;
     }
-    cache_signature_add(signature, relative_path, &st);
+    cache_signature_add(signature, path + relative_start, &st);
     if (S_ISDIR(st.st_mode) &&
-        !compute_tree_signature(root, relative_path, signature)) {
+        !compute_tree_signature(path, length + (size_t)added, relative_start,
+                                signature)) {
       ok = false;
       break;
     }
   }
+  path[length] = '\0';
   if (closedir(d) != 0)
     ok = false;
   return ok;
@@ -938,7 +935,10 @@ static bool compute_tree_signature(const char *root, const char *relative_root,
 static bool compute_source_signature(
     const char *source_path, fakelib_cache_signature_t *signature) {
   memset(signature, 0, sizeof(*signature));
-  return compute_tree_signature(source_path, "", signature);
+  char path[MAX_PATH];
+  size_t length = strlcpy(path, source_path, sizeof(path));
+  return length > 0 && length < sizeof(path) &&
+         compute_tree_signature(path, length, length + 1, signature);
 }
 
 static int directory_entry_exists(const char *directory, const char *name) {
@@ -1726,39 +1726,45 @@ static bool rebuild_fakelib_cache(
     built = copy_fakelib_source(context->global_path, temp_fakelib, context->flags);
   }
 
-  fakelib_cache_context_t current = *context;
+  fakelib_cache_workspace_t *work __attribute__((cleanup(free_cache_workspace))) =
+      malloc(sizeof(*work));
+  if (!work) {
+    (void)remove_cache_tree(temp_root);
+    return false;
+  }
+  work->context = *context;
   if (built) {
-    built = compute_cache_context_signatures(&current) &&
-            current.emulator_file_count == context->emulator_file_count &&
+    built = compute_cache_context_signatures(&work->context) &&
+            work->context.emulator_file_count == context->emulator_file_count &&
             cache_signatures_equal(&context->base_signature,
-                                   &current.base_signature) &&
+                                   &work->context.base_signature) &&
             cache_signatures_equal(&context->game_signature,
-                                   &current.game_signature) &&
+                                   &work->context.game_signature) &&
             cache_signatures_equal(&context->global_signature,
-                                   &current.global_signature) &&
+                                   &work->context.global_signature) &&
             cache_signatures_equal(&context->emulator_files_signature,
-                                   &current.emulator_files_signature);
+                                   &work->context.emulator_files_signature);
   }
 
-  fakelib_cache_manifest_t manifest;
   if (built) {
-    memset(&manifest, 0, sizeof(manifest));
-    manifest.magic = FAKELIB_CACHE_MAGIC;
-    manifest.version = FAKELIB_CACHE_VERSION;
-    manifest.flags = context->flags;
-    manifest.emulator_file_count = context->emulator_file_count;
-    manifest.game_signature = context->game_signature;
-    manifest.base_signature = context->base_signature;
-    strlcpy(manifest.base_path, context->base_path, sizeof(manifest.base_path));
-    manifest.global_signature = context->global_signature;
-    manifest.emulator_files_signature = context->emulator_files_signature;
-    (void)strlcpy(manifest.game_path, context->game_path,
-                  sizeof(manifest.game_path));
-    (void)strlcpy(manifest.global_path, context->global_path,
-                  sizeof(manifest.global_path));
-    (void)strlcpy(manifest.emulators_path, context->emulators_path,
-                  sizeof(manifest.emulators_path));
-    built = write_cache_manifest(temp_root, &manifest);
+    memset(&work->manifest, 0, sizeof(work->manifest));
+    work->manifest.magic = FAKELIB_CACHE_MAGIC;
+    work->manifest.version = FAKELIB_CACHE_VERSION;
+    work->manifest.flags = context->flags;
+    work->manifest.emulator_file_count = context->emulator_file_count;
+    work->manifest.game_signature = context->game_signature;
+    work->manifest.base_signature = context->base_signature;
+    strlcpy(work->manifest.base_path, context->base_path,
+            sizeof(work->manifest.base_path));
+    work->manifest.global_signature = context->global_signature;
+    work->manifest.emulator_files_signature = context->emulator_files_signature;
+    (void)strlcpy(work->manifest.game_path, context->game_path,
+                  sizeof(work->manifest.game_path));
+    (void)strlcpy(work->manifest.global_path, context->global_path,
+                  sizeof(work->manifest.global_path));
+    (void)strlcpy(work->manifest.emulators_path, context->emulators_path,
+                  sizeof(work->manifest.emulators_path));
+    built = write_cache_manifest(temp_root, &work->manifest);
   }
 
   if (!built) {
@@ -1820,17 +1826,20 @@ static void prepare_title_cache(const char *title_id, const char *game_path,
         !remove_fakelib_kernel(global_path))
       return;
   }
-  fakelib_cache_context_t context;
+  fakelib_cache_workspace_t *work __attribute__((cleanup(free_cache_workspace))) =
+      malloc(sizeof(*work));
+  if (!work)
+    return;
   if (!init_cache_context(title_id, game_source_path, backport_source ? game_path : NULL,
                           allow_emulator_updates,
-                          exclusive, &context, cfg))
+                          exclusive, &work->context, cfg))
     return;
-  if (!compute_cache_context_signatures(&context)) {
+  if (!compute_cache_context_signatures(&work->context)) {
     log_debug("  [FAKELIB] cache fingerprint failed for %s", title_id);
     remove_title_cache(title_id);
     return;
   }
-  if (!cache_context_requires_cache(&context)) {
+  if (!cache_context_requires_cache(&work->context)) {
     remove_title_cache(title_id);
     return;
   }
@@ -1843,34 +1852,36 @@ static void prepare_title_cache(const char *title_id, const char *game_path,
   char cache_root[MAX_PATH] = {0};
   bool current = false;
   if (build_cache_path(title_id, "", cache_root)) {
-    fakelib_cache_manifest_t manifest;
     char cache_fakelib[MAX_PATH];
     int written = snprintf(cache_fakelib, sizeof(cache_fakelib),
                            "%s/fakelib", cache_root);
     struct stat st;
     current = written > 0 && (size_t)written < sizeof(cache_fakelib) &&
                lstat(cache_fakelib, &st) == 0 && S_ISDIR(st.st_mode) &&
-               read_cache_manifest(cache_root, &manifest, NULL) &&
-               cache_manifest_is_current(&manifest, &context);
+               read_cache_manifest(cache_root, &work->manifest, NULL) &&
+               cache_manifest_is_current(&work->manifest, &work->context);
   }
   if (!current) {
-    if (!rebuild_fakelib_cache(title_id, &context)) {
+    if (!rebuild_fakelib_cache(title_id, &work->context)) {
       remove_title_cache(title_id);
     }
   } else {
     log_debug("  [FAKELIB] cache current for %s: global=%s emulator_files=%u",
               title_id,
-              context.flags & FAKELIB_CACHE_HAS_GLOBAL ? "yes" : "no",
-              (unsigned)context.emulator_file_count);
+              work->context.flags & FAKELIB_CACHE_HAS_GLOBAL ? "yes" : "no",
+              (unsigned)work->context.emulator_file_count);
   }
 }
 
 void sm_fakelib_prepare_title_cache(const char *title_id,
                                     const char *game_path) {
-  const runtime_config_t cfg = runtime_config();
+  runtime_config_t *cfg = sm_config_snapshot_new();
+  if (!cfg)
+    return;
   pthread_mutex_lock(&g_fakelib_cache_mutex);
-  prepare_title_cache(title_id, game_path, true, true, &cfg);
+  prepare_title_cache(title_id, game_path, true, true, cfg);
   pthread_mutex_unlock(&g_fakelib_cache_mutex);
+  free(cfg);
 }
 
 static bool resolve_cached_fakelib_locked(
@@ -1885,20 +1896,23 @@ static bool resolve_cached_fakelib_locked(
   if (!is_supported_game_title_id(title_id))
     return false;
 
-  fakelib_cache_context_t context;
-  if (!init_cache_context(title_id, game_path, base_root, allow_emulator_updates,
-                          exclusive, &context, cfg))
+  fakelib_cache_workspace_t *work __attribute__((cleanup(free_cache_workspace))) =
+      malloc(sizeof(*work));
+  if (!work)
     return false;
-  *required_out = context.base_path[0] || (context.flags & FAKELIB_CACHE_FILTERED);
+  if (!init_cache_context(title_id, game_path, base_root, allow_emulator_updates,
+                          exclusive, &work->context, cfg))
+    return false;
+  *required_out = work->context.base_path[0] ||
+                  (work->context.flags & FAKELIB_CACHE_FILTERED);
 
   char cache_root[MAX_PATH];
   if (!build_cache_path(title_id, "", cache_root))
     return false;
-  fakelib_cache_manifest_t manifest;
-  if (!read_cache_manifest(cache_root, &manifest, NULL))
+  if (!read_cache_manifest(cache_root, &work->manifest, NULL))
     return false;
 
-  if (!cache_manifest_matches_context(&manifest, &context)) {
+  if (!cache_manifest_matches_context(&work->manifest, &work->context)) {
     return false;
   }
 
@@ -1913,8 +1927,8 @@ static bool resolve_cached_fakelib_locked(
     log_debug("  [FAKELIB] cache lifetime refresh failed for %s: %s",
               title_id, strerror(errno));
   }
-  *emulator_file_count_out = (size_t)manifest.emulator_file_count;
-  *includes_global_out = manifest.flags & FAKELIB_CACHE_HAS_GLOBAL;
+  *emulator_file_count_out = (size_t)work->manifest.emulator_file_count;
+  *includes_global_out = work->manifest.flags & FAKELIB_CACHE_HAS_GLOBAL;
   return true;
 }
 
@@ -2140,33 +2154,12 @@ static bool cleanup_ppr_backport_fakelib(const char *title_id,
   return true;
 }
 
-static bool mount_fakelib_for_game_locked(pid_t pid, const char *title_id,
-                                          bool notify_user) {
-  if (!title_id || !is_supported_game_title_id(title_id)) {
-    errno = EINVAL;
-    return false;
-  }
-
-  // A confirmed EXEC owns this title's retained layers before any filesystem
-  // lookup. Supersede the dead/pre-spawn owner's retry even if app0 is gone.
-  if (pid > 0 && fakelib_session_active() &&
-      strcmp(g_fakelib_mount.title_id, title_id) == 0) {
-    g_fakelib_mount.pid = pid;
-    g_fakelib_mount.cleanup_next_us = 0;
-    g_fakelib_mount.cleanup_deadline_us = 0;
-  }
-
-  // Recheck under the session lock: a pre-spawn request may have waited behind
-  // suspend/shutdown cleanup after its service-side sleep check.
-  if (runtime_sleep_mode_active() || should_stop_requested()) {
-    errno = EBUSY;
-    return false;
-  }
-
+static bool mount_fakelib_with_config_locked(pid_t pid, const char *title_id,
+                                              bool notify_user,
+                                              const runtime_config_t *cfg) {
   char managed_game_path[MAX_PATH] = {0};
-  const runtime_config_t cfg = runtime_config();
-  bool fakelib_enabled = cfg.backport_fakelib_enabled &&
-      sm_config_title_fakelib_mode(&cfg, title_id) != SM_FAKELIB_DISABLED;
+  bool fakelib_enabled = cfg->backport_fakelib_enabled &&
+      sm_config_title_fakelib_mode(cfg, title_id) != SM_FAKELIB_DISABLED;
   bool managed_title =
       read_mount_link(title_id, managed_game_path, sizeof(managed_game_path));
   char sandbox_app0_path[MAX_PATH] = {0};
@@ -2214,7 +2207,7 @@ static bool mount_fakelib_for_game_locked(pid_t pid, const char *title_id,
     }
     prepare_title_cache(title_id,
                         managed_title ? managed_game_path : sandbox_app0_path,
-                        true, managed_title, &cfg);
+                        true, managed_title, cfg);
     pthread_mutex_unlock(&g_fakelib_cache_mutex);
   }
 
@@ -2232,7 +2225,7 @@ static bool mount_fakelib_for_game_locked(pid_t pid, const char *title_id,
   bool allows_composition = source_kind != FAKELIB_SOURCE_FAKELIB2;
   bool has_global = fakelib_enabled && allows_composition &&
                     resolve_global_fakelib_source(title_id,
-                                                  global_source_path, &cfg);
+                                                  global_source_path, cfg);
 
   bool needs_combined_cache =
       has_global && has_game &&
@@ -2250,7 +2243,7 @@ static bool mount_fakelib_for_game_locked(pid_t pid, const char *title_id,
     cache_resolved = resolve_cached_fakelib(
         title_id, original_source_path, backport_source ? game_path : NULL,
         managed_title, cache_path,
-        &emulator_file_count, &cache_includes_global, !allows_composition, &required, &cfg);
+        &emulator_file_count, &cache_includes_global, !allows_composition, &required, cfg);
     if (cache_resolved) {
       source_path = cache_path;
       log_debug("  [FAKELIB] using cache for %s: %s", title_id,
@@ -2349,6 +2342,39 @@ static bool mount_fakelib_for_game_locked(pid_t pid, const char *title_id,
     notify_system_info_l10n(g_fakelib_mount.notification,
                            g_fakelib_mount.notification_target);
   return true;
+}
+
+static bool mount_fakelib_for_game_locked(pid_t pid, const char *title_id,
+                                          bool notify_user) {
+  if (!title_id || !is_supported_game_title_id(title_id)) {
+    errno = EINVAL;
+    return false;
+  }
+
+  // A confirmed EXEC owns this title's retained layers before any filesystem
+  // lookup. Supersede the dead/pre-spawn owner's retry even if app0 is gone.
+  if (pid > 0 && fakelib_session_active() &&
+      strcmp(g_fakelib_mount.title_id, title_id) == 0) {
+    g_fakelib_mount.pid = pid;
+    g_fakelib_mount.cleanup_next_us = 0;
+    g_fakelib_mount.cleanup_deadline_us = 0;
+  }
+
+  // Recheck under the session lock: a pre-spawn request may have waited behind
+  // suspend/shutdown cleanup after its service-side sleep check.
+  if (runtime_sleep_mode_active() || should_stop_requested()) {
+    errno = EBUSY;
+    return false;
+  }
+
+  runtime_config_t *cfg = sm_config_snapshot_new();
+  if (!cfg)
+    return false;
+  bool ready = mount_fakelib_with_config_locked(pid, title_id, notify_user, cfg);
+  int saved_errno = errno;
+  free(cfg);
+  errno = saved_errno;
+  return ready;
 }
 
 bool sm_fakelib_game_on_sandbox_ready(const char *title_id) {

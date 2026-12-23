@@ -56,7 +56,7 @@ bool is_under_image_mount_base(const char *path) { (void)path; return false; }
 void log_debug(const char *fmt, ...) {
   (void)fmt;
   // Production logging reads config, including while parsing a reload.
-  (void)runtime_config();
+  (void)sm_config_options();
 }
 
 bool sm_l10n_parse_language_id(const char *value, int32_t *out) {
@@ -107,7 +107,7 @@ static void write_config(unsigned version) {
 static void *init_reader(void *unused) {
   (void)unused;
   (void)pthread_barrier_wait(&reader_barrier);
-  runtime_config_t cfg = runtime_config();
+  sm_config_options_t cfg = sm_config_options();
   assert(cfg.api_port == SM_API_DEFAULT_PORT);
   char path[MAX_PATH];
   assert(get_scan_path(0, path));
@@ -119,7 +119,14 @@ static void *reload_reader(void *unused) {
   (void)unused;
   (void)pthread_barrier_wait(&reader_barrier);
   do {
-    runtime_config_t cfg = runtime_config();
+    runtime_config_t cfg;
+    sm_config_snapshot_copy(&cfg);
+    sm_config_options_t options = sm_config_options();
+    assert(options.api_port == 9101u || options.api_port == 9102u);
+    char url[MAX_PATH], emulators[MAX_PATH];
+    (void)sm_config_ampr_settings(url, emulators);
+    assert(!strcmp(emulators, "/data/version1") ||
+           !strcmp(emulators, "/data/version2"));
     unsigned version = cfg.api_port - 9100u;
     assert(version == 1u || version == 2u);
     char expected[MAX_PATH];
@@ -212,7 +219,7 @@ static void test_migration(void) {
   assert(access(PROFILES_FILE, F_OK) == 0 && access(LEGACY_SMB_FILE, F_OK) == 0);
   fail_main_rename = false;
   assert(sm_config_prepare_files() && load_runtime_config());
-  assert(runtime_config().api_port == 11111 && runtime_config().scan_depth == 2);
+  assert(sm_config_options().api_port == 11111 && sm_config_options().scan_depth == 2);
   assert(get_custom_scan_path_count() == 2);
   assert(get_fakelib_mode_for_title("PPSA13197") == SM_FAKELIB_EMULATORS);
   assert(is_global_fakelib_excluded_for_title("PPSA13197"));
@@ -250,7 +257,7 @@ static void test_migration(void) {
   data = get_file(CONFIG_FILE); assert(!strcmp(data, "api_port=99999\n")); free(data);
   put_file(CONFIG_FILE, "api_port=12345\n");
   assert(sm_config_prepare_files() && load_runtime_config());
-  assert(runtime_config().api_port == 12345);
+  assert(sm_config_options().api_port == 12345);
   reset_files();
   // Truncated strings and malformed SMB must leave every source intact.
   put_file(CONFIG_FILE, "api_port=10101\n");
@@ -259,7 +266,7 @@ static void test_migration(void) {
   reset_files();
   // A fresh minimal install and a v2 main file without profiles both work.
   assert(sm_config_prepare_files() && load_runtime_config());
-  assert(runtime_config().api_port == SM_API_DEFAULT_PORT);
+  assert(sm_config_options().api_port == SM_API_DEFAULT_PORT);
   reset_files();
   put_file(CONFIG_FILE, "[config]\nversion=2\n");
   assert(sm_config_prepare_files() && load_runtime_config());
@@ -382,7 +389,8 @@ int main(void) {
   test_logging_flags();
   write_config(1);
   assert(load_runtime_config());
-  runtime_config_t retained = runtime_config();
+  runtime_config_t *retained = sm_config_snapshot_new();
+  assert(retained);
   char retained_path[MAX_PATH];
   assert(get_scan_path(0, retained_path));
   bool changed = true;
@@ -399,9 +407,10 @@ int main(void) {
   for (size_t i = 0; i < 4; i++)
     assert(pthread_join(readers[i], NULL) == 0);
   assert(atomic_load(&read_count) > 0u);
-  assert(retained.api_port == 9101u);
-  assert(strcmp(retained.global_fakelib_path, "/data/version1") == 0);
+  assert(retained->api_port == 9101u);
+  assert(strcmp(retained->global_fakelib_path, "/data/version1") == 0);
   assert(strcmp(retained_path, "/data/games1") == 0);
+  free(retained);
 
   char invalid_path[MAX_PATH] = "stale";
   assert(!get_scan_path(-1, invalid_path) && invalid_path[0] == '\0');
@@ -416,7 +425,7 @@ int main(void) {
   assert(reload_runtime_config_if_changed(&changed) && !changed);
   assert(unlink(CONFIG_FILE) == 0);
   assert(!reload_runtime_config_if_changed(&changed));
-  assert(runtime_config().api_port == 9101u);
+  assert(sm_config_options().api_port == 9101u);
   reset_files();
   assert(!chdir("/tmp"));
   assert(rmdir(directory) == 0);

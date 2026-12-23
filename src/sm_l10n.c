@@ -132,7 +132,7 @@ const char *sm_l10n_language_name(int32_t language_id) {
 
 void sm_l10n_init(void) {
   int32_t sys_lang = -1;
-  const runtime_config_t cfg = runtime_config();
+  const sm_config_options_t cfg = sm_config_options();
   int32_t active_lang = cfg.language_id;
   bool auto_language = (active_lang == SM_LANGUAGE_AUTO);
 

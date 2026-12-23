@@ -2,6 +2,8 @@
 #define SM_FILESYSTEM_H
 
 #include <dirent.h>
+#include <errno.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <sys/types.h>
@@ -31,6 +33,20 @@ bool write_mount_link(const char *title_id, const char *source_path);
 bool read_mount_image_link(const char *title_id, char *out, size_t out_size);
 // Persist the outer backing-image path for an already staged title.
 bool write_mount_image_link(const char *title_id, const char *image_path);
+// Mount operations have many early exits and can nest. Each scope owns its
+// own chain and preserves the operation's errno when releasing it.
+typedef char (*sm_image_chain_t)[MAX_PATH];
+static inline sm_image_chain_t sm_image_chain_alloc(void) {
+  return malloc(MAX_IMAGE_CHAIN_DEPTH * sizeof(char[MAX_PATH]));
+}
+static inline void sm_image_chain_free(sm_image_chain_t *chain) {
+  int saved_errno = errno;
+  free(*chain);
+  errno = saved_errno;
+}
+#define SM_SCOPED_IMAGE_CHAIN \
+  sm_image_chain_t __attribute__((cleanup(sm_image_chain_free)))
+
 bool read_mount_image_chain(
     const char *title_id,
     char paths[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH], size_t *count_out);

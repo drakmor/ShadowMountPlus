@@ -642,7 +642,7 @@ static void repair_game_executables_for_source(const char *path) {
     goto cleanup;
   uint64_t fingerprint = 0;
   time_t now = time(NULL);
-  unsigned stability = runtime_config().stability_wait_seconds;
+  unsigned stability = sm_config_options().stability_wait_seconds;
   for (size_t i = 0; i < snapshot.count; ++i) {
     const module_case_file_t *file = &snapshot.files[i];
     time_t changed = file->st.st_mtime > file->st.st_ctime
@@ -900,7 +900,7 @@ static bool collect_candidate_image_visit(const char *image_path,
                            image_path, &image_st, ctx->app_db->titles,
                            ctx->app_db->titles_ready,
                            note_found_indexed_title, image_path);
-  if (index_ready && !runtime_config().persistent_image_mounts)
+  if (index_ready && !sm_config_options().persistent_image_mounts)
     return true;
 
   if (index_ready) {
@@ -1006,7 +1006,7 @@ static void collect_scan_candidates_from_manual_path(
     bool index_ready = sm_image_index_visit_ready_titles(
         manual_path, &st, app_db->titles, app_db->titles_ready,
         note_found_indexed_title, manual_path);
-    if (index_ready && !runtime_config().persistent_image_mounts)
+    if (index_ready && !sm_config_options().persistent_image_mounts)
       return;
 
     if (index_ready) {
@@ -1244,7 +1244,7 @@ bool release_scan_runtime_mounts(void) {
     runtime_mount_state_unlock();
     return false;
   }
-  bool released = runtime_config().persistent_image_mounts ||
+  bool released = sm_config_options().persistent_image_mounts ||
                   release_runtime_image_mounts();
   runtime_mount_state_unlock();
   return released;

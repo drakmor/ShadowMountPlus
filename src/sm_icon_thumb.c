@@ -139,21 +139,28 @@ static bool copy_icon_file(const char *source_path, const char *target_path) {
   FILE *source = fopen(source_path, "rb");
   if (!source)
     return false;
-  FILE *target = fopen(target_path, "wb");
-  if (!target) {
+  const size_t capacity = 32768;
+  unsigned char *buffer = malloc(capacity);
+  if (!buffer) {
     (void)fclose(source);
     return false;
   }
-  unsigned char buffer[32768];
+  FILE *target = fopen(target_path, "wb");
+  if (!target) {
+    free(buffer);
+    (void)fclose(source);
+    return false;
+  }
   size_t length;
   bool copied = true;
-  while ((length = fread(buffer, 1, sizeof(buffer), source)) > 0) {
+  while ((length = fread(buffer, 1, capacity, source)) > 0) {
     if (should_stop_requested() || runtime_sleep_mode_active() ||
         fwrite(buffer, 1, length, target) != length) {
       copied = false;
       break;
     }
   }
+  free(buffer);
   if (ferror(source))
     copied = false;
   if (fclose(source) != 0)

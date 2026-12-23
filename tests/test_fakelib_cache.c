@@ -59,6 +59,20 @@ int main(void) {
   mkdir(emus, 0755);
   mkdir("game/fakelib", 0755);
   mkdir("bp/fakelib", 0755);
+  // Sibling names must survive a deep traversal with one shared path buffer.
+  assert(!mkdir("tree", 0755));
+  char nested[MAX_PATH] = "tree";
+  for (int i = 0; i < 80; ++i) {
+    strcat(nested, "/a");
+    assert(!mkdir(nested, 0755));
+  }
+  put(nested, "file", "content");
+  put("tree", "sibling", "other");
+  fakelib_cache_signature_t before, after;
+  assert(compute_source_signature("tree", &before) && before.entry_count == 82);
+  put(nested, "file", "changed content");
+  assert(compute_source_signature("tree", &after) && after.entry_count == 82);
+  assert(!cache_signatures_equal(&before, &after));
   put(game, "fakelib/onlyGame", "g");
   put(game, "fakelib/same", "a");
   put(backport, "fakelib/bp", "b");

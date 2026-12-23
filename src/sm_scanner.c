@@ -125,11 +125,11 @@ static uint64_t g_scanner_usb_mount_probe_due_us = 0;
 static pthread_mutex_t g_scanner_cycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static uint64_t scanner_stability_wait_us(void) {
-  return (uint64_t)runtime_config().stability_wait_seconds * 1000000ull;
+  return (uint64_t)sm_config_options().stability_wait_seconds * 1000000ull;
 }
 
 static uint64_t scanner_full_resync_interval_us(void) {
-  return (uint64_t)runtime_config().scan_interval_us;
+  return (uint64_t)sm_config_options().scan_interval_us;
 }
 
 static void schedule_config_reload(uint64_t now_us) {
@@ -412,7 +412,8 @@ static void clear_scanner_manual_scan_state(void) {
 static uint32_t scanner_config_topology_hash(void) {
   uint32_t hash = 2166136261u;
   int scan_path_count = get_scan_path_count();
-  uint32_t values[] = {runtime_config().scan_depth, (uint32_t)scan_path_count};
+  uint32_t values[] = {sm_config_options().scan_depth,
+                       (uint32_t)scan_path_count};
 
   for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
     for (unsigned shift = 0; shift < 32u; shift += 8u) {
@@ -2286,26 +2287,35 @@ void sm_scanner_run_loop(void) {
     }
 
     if (config_reload_due(now_us)) {
+      // Reserve both snapshots before publishing changes. A failed allocation
+      // must not lose the old settings needed to reconfigure running services.
+      runtime_config_t *configs = malloc(2 * sizeof(*configs));
+      if (!configs) {
+        schedule_config_reload(now_us);
+        continue;
+      }
       g_scanner_config_reload_pending = false;
       g_scanner_config_reload_ready_after_us = 0;
 
       uint32_t old_scan_topology_hash = scanner_config_topology_hash();
-      runtime_config_t old_cfg = runtime_config();
+      sm_config_snapshot_copy(&configs[0]);
       bool reloaded = false;
       if (!reload_runtime_config_if_changed(&reloaded)) {
         log_debug("  [CFG] runtime config reload failed");
       } else if (reloaded) {
-        const runtime_config_t new_cfg = runtime_config();
+        sm_config_snapshot_copy(&configs[1]);
         bool scan_topology_changed =
             old_scan_topology_hash != scanner_config_topology_hash();
-        if (!apply_runtime_config_reload_effects(kq, &old_cfg, &new_cfg,
+        if (!apply_runtime_config_reload_effects(kq, &configs[0], &configs[1],
                                                  scan_topology_changed)) {
+          free(configs);
           close(kq);
           clear_scanner_watch_entries();
           request_scanner_shutdown("scanner watcher rebuild after config reload failed");
           return;
         }
         if (scan_topology_changed && !discard_scanner_events_nowait(kq)) {
+          free(configs);
           close(kq);
           clear_scanner_watch_entries();
           request_scanner_shutdown("scanner stale event drain after config reload failed");
@@ -2319,6 +2329,7 @@ void sm_scanner_run_loop(void) {
             scan_topology_changed ? now_us
                                   : now_us + scanner_full_resync_interval_us();
       }
+      free(configs);
       continue;
     }
 

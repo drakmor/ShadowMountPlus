@@ -82,11 +82,11 @@ static bool executable_range(uint64_t offset, uint64_t size, uint64_t limit) {
   return offset <= limit && size <= limit - offset;
 }
 
-static uint32_t read_executable_sdk(int fd, uint64_t size) {
+static uint32_t read_executable_sdk(int fd, uint64_t size, uint8_t *header,
+                                    size_t length) {
   // Only the bounded SELF/ELF headers and the 24-byte process parameter are
   // read. In particular, do not scan a large eboot or guess from byte patterns.
-  uint8_t header[8192], proc[24];
-  size_t length = size < sizeof(header) ? (size_t)size : sizeof(header);
+  uint8_t proc[24];
   if (length < 64 || file_read_at(&fd, 0, header, length) != 0) return 0;
   bool self = le32(header) == 0xEEF51454u;
   uint16_t segments = self ? le16(header + 24) : 0;
@@ -151,8 +151,15 @@ uint32_t sm_pkg_read_executable_sdk(const char *path) {
   int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   if (fd < 0) return 0;
   struct stat st;
-  uint32_t sdk = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0
-                     ? read_executable_sdk(fd, (uint64_t)st.st_size) : 0;
+  uint32_t sdk = 0;
+  if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 64) {
+    size_t length = st.st_size < 8192 ? (size_t)st.st_size : 8192;
+    uint8_t *header = malloc(length);
+    if (header) {
+      sdk = read_executable_sdk(fd, (uint64_t)st.st_size, header, length);
+      free(header);
+    }
+  }
   close(fd);
   return sdk;
 }

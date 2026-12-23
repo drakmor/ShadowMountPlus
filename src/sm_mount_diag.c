@@ -302,13 +302,18 @@ void sm_mount_diag_log_busy(const char *mount_point) {
   int saved_errno = errno;
   log_debug("  [MOUNT-BUSY] diagnostic begin: %s", mount_point);
 
-  mount_diag_roots_t roots;
-  memset(&roots, 0, sizeof(roots));
+  mount_diag_roots_t *roots = calloc(1, sizeof(*roots));
+  if (!roots) {
+    log_debug("  [MOUNT-BUSY] insufficient memory for diagnostics");
+    errno = saved_errno;
+    return;
+  }
   size_t dependency_count = 0;
-  collect_mount_dependencies(mount_point, &roots, &dependency_count);
+  collect_mount_dependencies(mount_point, roots, &dependency_count);
 
   size_t vm_hit_count = 0;
-  log_all_process_vm_refs(&roots, &vm_hit_count);
+  log_all_process_vm_refs(roots, &vm_hit_count);
+  free(roots);
 
   size_t vnode_hit_count = 0;
   log_vnode_refs(mount_point, &vnode_hit_count);

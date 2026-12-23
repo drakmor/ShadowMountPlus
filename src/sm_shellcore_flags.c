@@ -1,4 +1,5 @@
 #include "sm_platform.h"
+#include "sm_thread.h"
 
 #include <stdatomic.h>
 
@@ -772,7 +773,7 @@ bool sm_shellcore_flags_start(void) {
   g_shellcore_flag_start_success = false;
   close_shellcore_flags();
 
-  rc = pthread_create(&g_shellcore_flag_thread, NULL, shellcore_flag_thread_main,
+  rc = sm_thread_create(&g_shellcore_flag_thread, false, shellcore_flag_thread_main,
                       NULL);
   if (rc != 0) {
     log_debug("  [SHELLFLAG] pthread_create failed: rc=%d", rc);
