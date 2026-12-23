@@ -112,6 +112,7 @@ typedef enum {
   STORAGE_JOB_DELETING,
   STORAGE_JOB_FINALIZING,
   STORAGE_JOB_INSTALLING,
+  STORAGE_JOB_INSTALLING_LOCAL_UPDATE,
   STORAGE_JOB_COMPLETED,
   STORAGE_JOB_FAILED,
   STORAGE_JOB_CANCELLED,
@@ -212,7 +213,8 @@ static int operation_http_status(int status);
 static bool storage_job_is_active(storage_job_state_t state) {
   return state == STORAGE_JOB_PREPARING || state == STORAGE_JOB_MEASURING ||
          state == STORAGE_JOB_TRANSFERRING ||
-         state == STORAGE_JOB_DELETING || state == STORAGE_JOB_FINALIZING || state == STORAGE_JOB_INSTALLING;
+         state == STORAGE_JOB_DELETING || state == STORAGE_JOB_FINALIZING ||
+         state == STORAGE_JOB_INSTALLING || state == STORAGE_JOB_INSTALLING_LOCAL_UPDATE;
 }
 static void handle_storage_eject(struct MHD_Connection *connection, struct json_object *request);
 static void handle_file_listing(struct MHD_Connection *connection, struct json_object *request, bool packages);
@@ -3499,6 +3501,7 @@ static const char *storage_job_state_name(storage_job_state_t state) {
   case STORAGE_JOB_FINALIZING:
     return "finalizing";
   case STORAGE_JOB_INSTALLING:
+  case STORAGE_JOB_INSTALLING_LOCAL_UPDATE:
     return "installing";
   case STORAGE_JOB_COMPLETED:
     return "completed";
@@ -5193,6 +5196,38 @@ static bool package_patch_result_installed(const sm_pkg_info_t *source,
   return false;
 }
 
+static int prepare_package_uri(pkg_job_context_t *ctx, const char *source,
+                               const char *resolved, uint64_t size, const char *token,
+                               uint16_t port, char *uri, size_t capacity) {
+  // AppInstUtil accepts local files directly for bases, patches and DLC.
+  if (!ctx->stream && !sm_smb_path(resolved)) {
+    const char *prefix = path_matches_root_or_child(resolved, "/data") ? "/user" : "";
+    int length = snprintf(uri, capacity, "%s%s", prefix, resolved);
+    return length < 0 || (size_t)length >= capacity ? ENAMETOOLONG : 0;
+  }
+
+  if (!ctx->server) {
+    int status = ctx->stream
+        ? sm_pkg_server_start_reader(&ctx->server, source, size, sm_pkg_stream_read,
+                                     ctx->stream, token, &port)
+        : sm_pkg_server_start(&ctx->server, resolved, token, &port);
+    if (status) return status;
+  }
+  char encoded[MAX_PATH * 3];
+  const char *name = strrchr(source, '/');
+  name = name ? name + 1 : source;
+  static const char hex[] = "0123456789ABCDEF";
+  size_t used = 0;
+  for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+    if (isalnum(*p) || *p == '.' || *p == '-' || *p == '_') encoded[used++] = *p;
+    else { encoded[used++] = '%'; encoded[used++] = hex[*p >> 4]; encoded[used++] = hex[*p & 15]; }
+  }
+  encoded[used] = 0;
+  int length = snprintf(uri, capacity, "http://%s:%u/%s/%s",
+                        sm_pkg_server_host(ctx->server), port, token, encoded);
+  return length < 0 || (size_t)length >= capacity ? ENAMETOOLONG : 0;
+}
+
 static void *package_install_thread(void *opaque) {
   uint64_t id = (uint64_t)(uintptr_t)opaque;
   bool scanner = false, shellcore = false;
@@ -5279,52 +5314,39 @@ static void *package_install_thread(void *opaque) {
       g_storage_job.state = STORAGE_JOB_INSTALLING;
       g_storage_job.transfer_started_us = monotonic_time_us();
       pthread_mutex_unlock(&g_storage_job.mutex);
-      if (ctx.stream && !ctx.server)
-        status = sm_pkg_server_start_reader(&ctx.server, source, size, sm_pkg_stream_read, ctx.stream, token, &port);
-      // Updates share the base's ID. A managed HTTP source lets cancellation
-      // interrupt their reads without CancelInstall removing the base title.
-      else if (!ctx.server && (sm_smb_path(resolved) || info.pkg_kind != PKG_KIND_BASE))
-        status = sm_pkg_server_start(&ctx.server,resolved,token,&port);
+      status = prepare_package_uri(&ctx, source, resolved, size, token, port, uri, sizeof(uri));
       if (!ctx.stream) ctx.expected = &info;
     }
     if (!status && package_install_cancelled(&ctx)) status = ctx.failure ? ctx.failure : ECANCELED;
     if (!status) {
-      int length;
-      if (ctx.server) {
-        char encoded[MAX_PATH * 3];
-        const char *name = strrchr(source, '/'); name = name ? name + 1 : source;
-        static const char hex[] = "0123456789ABCDEF";
-        size_t used = 0;
-        for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
-          if (isalnum(*p) || *p == '.' || *p == '-' || *p == '_') encoded[used++] = *p;
-          else { encoded[used++] = '%'; encoded[used++] = hex[*p >> 4]; encoded[used++] = hex[*p & 15]; }
-        }
-        encoded[used] = 0;
-        length = snprintf(uri, sizeof(uri), "http://%s:%u/%s/%s", sm_pkg_server_host(ctx.server), port, token, encoded);
-      } else {
-        // AppInstUtil resolves /data through its system-visible /user/data alias.
-        length = snprintf(uri, sizeof(uri), "%s%s",
-            path_matches_root_or_child(resolved, "/data") ? "/user" : "", resolved);
+      phase = "submit";
+      if (info.pkg_kind != PKG_KIND_BASE) {
+        int result = sceAppInstUtilGetInstallStatus(info.content_id, &previous_general);
+        previous_general.status[sizeof(previous_general.status) - 1] = 0;
+        general_snapshot = !result && !previous_general.error.code &&
+            (!strcmp(previous_general.status, "playable") || !strcmp(previous_general.status, "completed"));
       }
-      if (length < 0 || (size_t)length >= sizeof(uri)) status = ENAMETOOLONG;
-      else {
-        phase = "submit";
-        if (info.pkg_kind != PKG_KIND_BASE) {
-          int result = sceAppInstUtilGetInstallStatus(info.content_id, &previous_general);
-          previous_general.status[sizeof(previous_general.status) - 1] = 0;
-          general_snapshot = !result && !previous_general.error.code &&
-              (!strcmp(previous_general.status, "playable") || !strcmp(previous_general.status, "completed"));
-        }
-        if (info.pkg_kind == PKG_KIND_PATCH) {
-          char paths[2][MAX_PATH];
-          snapshot_package_result(info.title_id, previous_result, paths);
-        }
-        submission.metadata.uri = uri;
-        submission.metadata.ex_uri = submission.metadata.scenario = submission.metadata.content_id = submission.metadata.icon = "";
-        submission.metadata.name = info.title_name;
-        status = pthread_create(&submitter, NULL, submit_native_package, &submission);
-        submitted = status == 0;
+      if (info.pkg_kind == PKG_KIND_PATCH) {
+        char paths[2][MAX_PATH];
+        snapshot_package_result(info.title_id, previous_result, paths);
       }
+      // Local updates have no HTTP reader to interrupt. Close cancellation
+      // atomically before submission, since CancelInstall can remove the base.
+      if (!ctx.server && info.pkg_kind != PKG_KIND_BASE) {
+        pthread_mutex_lock(&g_storage_job.mutex);
+        if (g_storage_job.id != id || g_storage_job.cancel_requested || !g_storage_job.accepting)
+          status = ECANCELED;
+        else
+          g_storage_job.state = STORAGE_JOB_INSTALLING_LOCAL_UPDATE;
+        pthread_mutex_unlock(&g_storage_job.mutex);
+      }
+    }
+    if (!status) {
+      submission.metadata.uri = uri;
+      submission.metadata.ex_uri = submission.metadata.scenario = submission.metadata.content_id = submission.metadata.icon = "";
+      submission.metadata.name = info.title_name;
+      status = pthread_create(&submitter, NULL, submit_native_package, &submission);
+      submitted = status == 0;
     }
     while (!status && !atomic_load(&submission.done)) {
       if (package_install_cancelled(&ctx)) status = ctx.failure ? ctx.failure : ECANCELED;

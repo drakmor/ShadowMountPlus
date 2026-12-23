@@ -1319,7 +1319,7 @@ paths:
       operationId: installPackage
       summary: Install a local PKG through AppInstUtil
       tags: [Packages]
-      description: Passes the local filesystem path directly to AppInstUtil without an HTTP proxy. Paths under /data/ use the /user/data/ alias. Shares the storage job slot and mutation gates. Patches and DLC require an installed base game. No automatic retry or deletion of the source.
+      description: Local base games, patches and DLC use direct AppInstUtil paths with the /user/data/ alias for /data/. SMB packages use HTTP delivery. Patches and DLC require an installed base game. Local patches and DLC become non-cancellable at native submission, including in a queue. Shares the storage job slot and mutation gates. No automatic retry or deletion of the source.
       requestBody:
         required: true
         content:

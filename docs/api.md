@@ -513,8 +513,8 @@ be installed or queued. Direct patch/DLC installation requires an installed base
 PS5 media application PKGs (`content_type=0x26`) are supported. A full media
 remaster is classified as a base source and has `replaceable=true`: it can be
 installed standalone or queued even when the native app is installed. The
-worker follows ShellCore's patch task when replacing an existing native app,
-including patch progress and cancellation without uninstalling that base.
+worker follows ShellCore's patch task when replacing an existing native app.
+The same progress and cancellation rules apply as for other patches.
 
 `GET /api/v1/packages/icon?path=...&v=...` returns the embedded icon0.png from a
 permitted PKG, limited to 4 MiB. For a game directory, add `source_type=folder`
@@ -589,6 +589,10 @@ Storage status adds `queue_count`, `queue_completed`, `queue_total`,
 There is one shared job slot for installation and file operations.
 Patches and DLC require an installed base game. Sources are not deleted or
 automatically retried.
+For both single and queued installs, local base games, patches and DLC use
+filesystem paths directly. The installer receives `/data/...` as `/user/data/...`
+and mounted USB and extended storage paths unchanged. Only SMB and browser
+sources use an HTTP server for package delivery.
 Local file identity, size and modification times are checked before and during
 installation. System errors preserve the raw `native_status` code.
 
@@ -660,9 +664,13 @@ Malformed system replies fail with `EPROTO`, separately from
 `pkg_stream_lost` source failures. A 15-minute inactivity deadline follows
 progress rather than total installation duration.
 
-Cancellation stops the current installation; cancelling a patch or DLC does
-not uninstall its base game. Sleep stops the current installation and batch,
-retaining the interrupted and waiting queue entries. The interrupted installation must be restarted; a new
+Check `cancellable` before requesting cancellation. Local patches and DLC
+become non-cancellable at native submission because cancelling by content ID
+can remove the base game. The job remains `installing` and a cancellation
+request returns HTTP 409. You can still clear the waiting queue entries.
+Sleep stops monitoring and the batch, retaining interrupted and waiting
+entries. Check the system installation status before restarting an interrupted
+local patch or DLC because the system may finish it independently. A new
 browser stream receives a new token. Closing the browser disconnects its stream,
 whereas local-file and queued installations survive browser closure.
 
