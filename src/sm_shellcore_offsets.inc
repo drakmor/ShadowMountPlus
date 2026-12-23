@@ -1583,6 +1583,15 @@
     .targets = {{.offset = 0x68ad10u, .patch_size = 12u}, {.offset = 0x6d8477u, .patch_size = 5u}, {.offset = 0x31cf30u, .patch_size = 12u}, {.offset = 0x31a1a0u, .patch_size = 12u}},
   },
   {
+    .firmware = 0x1410u,
+    .kit = SM_SHELLCORE_KIT_TESTKIT,
+    .name = "14.10 Testkit",
+    .bridge_cave_offset = 0x19844b0u,
+    .bridge_cave_size = 0x3b50u,
+    .sandbox_call_target_offset = 0x197e1b0u,
+    .targets = {{.offset = 0x68ad10u, .patch_size = 12u}, {.offset = 0x6d8477u, .patch_size = 5u}, {.offset = 0x31cf30u, .patch_size = 12u}, {.offset = 0x31a1a0u, .patch_size = 12u}},
+  },
+  {
     .firmware = 0x1420u,
     .name = "14.20",
     .bridge_cave_offset = 0x19864f0u,

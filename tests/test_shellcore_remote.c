@@ -39,6 +39,9 @@ static void test_kit_profiles(void) {
                                               sm_shellcore_detect_kit());
   assert(profile && profile->targets[SM_SHELLCORE_TARGET_LAUNCH_APP].offset == 0x68ada0u);
   assert(!sm_shellcore_offsets_for_firmware(0, sm_shellcore_detect_kit()));
+  profile = sm_shellcore_offsets_for_firmware(0x14100003u,
+                                              sm_shellcore_detect_kit());
+  assert(profile && profile->kit == SM_SHELLCORE_KIT_RETAIL);
 
   devkit = 1;
   assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_UNKNOWN);
@@ -70,6 +73,14 @@ static void test_kit_profiles(void) {
                                               sm_shellcore_detect_kit());
   assert(profile && profile->kit == SM_SHELLCORE_KIT_TESTKIT);
   assert(profile->targets[SM_SHELLCORE_TARGET_LAUNCH_APP].offset == 0x661a50u);
+  profile = sm_shellcore_offsets_for_firmware(0x14100003u,
+                                              sm_shellcore_detect_kit());
+  assert(profile && profile->kit == SM_SHELLCORE_KIT_TESTKIT);
+  assert(profile->firmware == 0x1410u);
+  assert(profile->targets[SM_SHELLCORE_TARGET_LAUNCH_APP].offset == 0x68ad10u);
+  assert(profile->targets[SM_SHELLCORE_TARGET_SANDBOX_READY].offset == 0x6d8477u);
+  assert(profile->targets[SM_SHELLCORE_TARGET_INSTALL_TITLE_DIR].offset == 0x31cf30u);
+  assert(profile->targets[SM_SHELLCORE_TARGET_INSTALL_ALL].offset == 0x31a1a0u);
 
   devkit = -1;
   assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_UNKNOWN);
