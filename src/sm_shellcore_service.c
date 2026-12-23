@@ -1,4 +1,5 @@
 #include "sm_platform.h"
+#include "sm_listener.h"
 
 #include <stddef.h>
 #include <pthread.h>
@@ -1290,7 +1291,9 @@ static bool wait_until_shellcore_runtime_awake(void) {
 
 static void *service_thread_main(void *arg) {
   (void)arg;
+  pthread_mutex_lock(&g_service.mutex);
   int listen_fd = g_service.listen_fd;
+  pthread_mutex_unlock(&g_service.mutex);
   while (true) {
     if (!wait_until_shellcore_runtime_awake())
       break;
@@ -1308,7 +1311,8 @@ static void *service_thread_main(void *arg) {
       if (listen_fd < 0) {
         log_debug("  [SHELLCORE] listener restore failed: %s",
                   strerror(errno));
-        break;
+        usleep(250000);
+        continue;
       }
 
       pthread_mutex_lock(&g_service.mutex);
@@ -1333,6 +1337,11 @@ static void *service_thread_main(void *arg) {
       pthread_mutex_lock(&g_service.mutex);
       bool stopping = g_service.stop_requested;
       bool owns_listener = g_service.listen_fd == listen_fd;
+      if (!stopping && owns_listener && sm_listener_invalid(accept_error)) {
+        g_service.listen_fd = -1;
+        if (accept_error == EINVAL) close(listen_fd);
+        listen_fd = -1;
+      }
       pthread_mutex_unlock(&g_service.mutex);
       if (stopping)
         break;
@@ -1340,10 +1349,11 @@ static void *service_thread_main(void *arg) {
         listen_fd = -1;
         continue;
       }
-      if (accept_error == EINTR)
+      if (sm_listener_retry_immediately(accept_error))
         continue;
-      log_debug("  [SHELLCORE] accept failed: %s", strerror(accept_error));
-      break;
+      log_debug("  [SHELLCORE] accept failed, retrying: %s", strerror(accept_error));
+      usleep(250000);
+      continue;
     }
 
     struct timeval timeout = {.tv_sec = 2, .tv_usec = 0};

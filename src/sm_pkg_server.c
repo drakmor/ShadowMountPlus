@@ -14,6 +14,7 @@
 #include <sys/time.h>
 
 #include "sm_pkg_server.h"
+#include "sm_listener.h"
 #include "sm_pkg_stream.h"
 #include "sm_pkg_ws.h"
 #include "sm_limits.h"
@@ -711,19 +712,27 @@ static void *listener(void *opaque) {
     int ready = poll(&incoming, 1, 250);
     if (!server->running) break;
     if (ready < 0) {
-      if (errno == EINTR) continue;
-      break;
+      int error = errno;
+      if (sm_listener_invalid(error)) break;
+      if (error != EINTR) usleep(250000);
+      continue;
     }
     if (!ready) continue;
-    if (!(incoming.revents & POLLIN)) break;
+    if (incoming.revents & (POLLHUP | POLLNVAL)) break;
+    // A pending connection error is consumed by nonblocking accept().
+    if (!(incoming.revents & (POLLIN | POLLERR))) continue;
     struct sockaddr_in address;
     socklen_t address_size = sizeof(address);
     int fd = accept(server->listen_fd, (struct sockaddr *)&address,
                     &address_size);
     if (fd < 0) {
-      if ((errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) && server->running)
+      int error = errno;
+      if (!server->running || sm_listener_invalid(error)) break;
+      if (sm_listener_retry_immediately(error) || error == EAGAIN || error == EWOULDBLOCK)
         continue;
-      break;
+      log_debug("  [PKG] accept failed, retrying: %s", strerror(error));
+      usleep(250000);
+      continue;
     }
     // BSD may inherit the listener's O_NONBLOCK flag on accepted sockets.
     int flags = fcntl(fd, F_GETFL, 0);
@@ -757,6 +766,10 @@ static void *listener(void *opaque) {
       continue;
     }
     (void)pthread_detach(thread);
+  }
+  if (atomic_exchange(&server->running, false)) {
+    log_debug("  [PKG] listener lost during transfer");
+    if (server->browser) sm_pkg_stream_fail(server->browser, EIO);
   }
   return NULL;
 }
@@ -903,6 +916,10 @@ uint64_t sm_pkg_server_bytes_served(sm_pkg_server_t *server) {
   uint64_t result = covered_bytes_locked(server);
   pthread_mutex_unlock(&server->mutex);
   return result;
+}
+
+bool sm_pkg_server_running(sm_pkg_server_t *server) {
+  return server && server->running;
 }
 
 bool sm_pkg_server_source_matches(sm_pkg_server_t *server, const sm_pkg_info_t *info) {

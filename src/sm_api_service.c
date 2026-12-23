@@ -5109,6 +5109,7 @@ static bool package_install_cancelled(void *opaque) {
       ctx->failure = ESTALE;
   }
   if (ctx->server) {
+    if (!sm_pkg_server_running(ctx->server) && !ctx->failure) ctx->failure = EIO;
     uint64_t bytes = sm_pkg_server_bytes_served(ctx->server);
     if (bytes > ctx->bytes) {
       ctx->bytes = bytes;

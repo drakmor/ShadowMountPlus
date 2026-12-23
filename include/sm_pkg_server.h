@@ -19,6 +19,7 @@ uint64_t sm_pkg_server_bytes_served(sm_pkg_server_t *server);
 const char *sm_pkg_server_host(sm_pkg_server_t *server);
 uint64_t sm_pkg_server_total(sm_pkg_server_t *server);
 bool sm_pkg_server_complete(sm_pkg_server_t *server);
+bool sm_pkg_server_running(sm_pkg_server_t *server);
 uint64_t sm_pkg_server_last_request_us(sm_pkg_server_t *server);
 void sm_pkg_server_stop(sm_pkg_server_t *server);
 bool sm_pkg_server_source_matches(sm_pkg_server_t *server, const sm_pkg_info_t *info);
