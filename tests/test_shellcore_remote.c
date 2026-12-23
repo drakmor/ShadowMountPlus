@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -17,16 +18,27 @@ static uint64_t authid;
 static uint8_t caps[16];
 static unsigned auth_writes, cap_writes, calls, logs;
 static bool fail_setup, fail_restore, fail_call;
-static int retail, devkit, testkit;
+static bool devkit, testkit;
 
-int sceKernelIsGenuineCEX(void) { return retail; }
-int sceKernelIsGenuineDevKit(void) { return devkit; }
-int sceKernelIsGenuineTestKit(void) { return testkit; }
+int sm_test_stat(const char *path, struct stat *st) {
+  bool present;
+  if (strcmp(path, "/system/priv/lib/libSceDeci5Dtracep.sprx") == 0)
+    present = devkit;
+  else {
+    assert(strcmp(path, "/system/priv/lib/libSceDeci5Ttyp.sprx") == 0);
+    present = testkit;
+  }
+  if (!present) {
+    errno = ENOENT;
+    return -1;
+  }
+  memset(st, 0, sizeof(*st));
+  st->st_mode = S_IFREG | 0644;
+  return 0;
+}
 
 static void test_kit_profiles(void) {
   const uint32_t firmware = 0x13600001u;
-  assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_UNKNOWN);
-  retail = 1;
   assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_RETAIL);
   const sm_shellcore_firmware_offsets_t *profile =
       sm_shellcore_offsets_for_firmware(firmware, sm_shellcore_detect_kit());
@@ -43,16 +55,15 @@ static void test_kit_profiles(void) {
                                               sm_shellcore_detect_kit());
   assert(profile && profile->kit == SM_SHELLCORE_KIT_RETAIL);
 
-  devkit = 1;
-  assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_UNKNOWN);
-  retail = 0;
+  devkit = true;
   assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_DEVKIT);
   profile = sm_shellcore_offsets_for_firmware(firmware, sm_shellcore_detect_kit());
   assert(profile && profile->kit == SM_SHELLCORE_KIT_DEVKIT);
   assert(profile->targets[SM_SHELLCORE_TARGET_LAUNCH_APP].offset == 0x6aa2c0u);
 
-  devkit = 0;
-  testkit = 1;
+  testkit = true;
+  assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_DEVKIT);
+  devkit = false;
   assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_TESTKIT);
   profile = sm_shellcore_offsets_for_firmware(firmware, sm_shellcore_detect_kit());
   assert(profile && profile->kit == SM_SHELLCORE_KIT_TESTKIT);
@@ -82,9 +93,9 @@ static void test_kit_profiles(void) {
   assert(profile->targets[SM_SHELLCORE_TARGET_INSTALL_TITLE_DIR].offset == 0x31cf30u);
   assert(profile->targets[SM_SHELLCORE_TARGET_INSTALL_ALL].offset == 0x31a1a0u);
 
-  devkit = -1;
-  assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_UNKNOWN);
-  assert(!sm_shellcore_offsets_for_firmware(firmware, sm_shellcore_detect_kit()));
+  testkit = false;
+  assert(sm_shellcore_detect_kit() == SM_SHELLCORE_KIT_RETAIL);
+  assert(!sm_shellcore_offsets_for_firmware(firmware, SM_SHELLCORE_KIT_UNKNOWN));
 }
 
 static uint64_t kernel_get_ucred_authid(pid_t pid) { assert(pid == getpid()); return authid; }

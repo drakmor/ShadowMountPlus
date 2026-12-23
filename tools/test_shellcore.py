@@ -34,7 +34,15 @@ def main():
                 '-I' + str(root / 'include'), '-I' + str(build),
                 str(root / ('tests/test_shellcore_' + test + '.c')), '-o', str(binary)]
             if test == 'remote':
-                command += [str(root / 'src/sm_shellcore_offsets.c')]
+                # Redirect only the detector's stat calls, keeping libc and
+                # sanitizer filesystem operations on the real implementation.
+                source = (root / 'src/sm_shellcore_offsets.c').read_text(encoding='utf-8')
+                source = re.sub(r'\bstat\(', 'sm_test_stat(', source)
+                source = ('#include <sys/stat.h>\n'
+                          'int sm_test_stat(const char *, struct stat *);\n' + source)
+                offsets = build / 'shellcore_offsets.c'
+                offsets.write_text(source, encoding='utf-8')
+                command += [str(offsets), '-I' + str(root / 'src')]
             if test == 'hooks':
                 command += [str(root / 'src/sm_shellcore_bridge.S'), '-Wl,-z,noexecstack']
             if args.sanitize:

@@ -1,27 +1,21 @@
 #include "sm_shellcore_offsets.h"
 
 #include <stddef.h>
-
-int sceKernelIsGenuineCEX(void);
-int sceKernelIsGenuineDevKit(void);
-int sceKernelIsGenuineTestKit(void);
+#include <sys/stat.h>
 
 static const sm_shellcore_firmware_offsets_t g_shellcore_offsets[] = {
 #include "sm_shellcore_offsets.inc"
 };
 
 sm_shellcore_kit_t sm_shellcore_detect_kit(void) {
-  int retail = sceKernelIsGenuineCEX();
-  int devkit = sceKernelIsGenuineDevKit();
-  int testkit = sceKernelIsGenuineTestKit();
-
-  if (retail == 1 && devkit == 0 && testkit == 0)
-    return SM_SHELLCORE_KIT_RETAIL;
-  if (retail == 0 && devkit == 1 && testkit == 0)
+  // Match kstuff-ng's get_kit_type(): DevKit takes priority when both
+  // development libraries exist. These files identify the installed system.
+  struct stat st;
+  if (stat("/system/priv/lib/libSceDeci5Dtracep.sprx", &st) == 0)
     return SM_SHELLCORE_KIT_DEVKIT;
-  if (retail == 0 && devkit == 0 && testkit == 1)
+  if (stat("/system/priv/lib/libSceDeci5Ttyp.sprx", &st) == 0)
     return SM_SHELLCORE_KIT_TESTKIT;
-  return SM_SHELLCORE_KIT_UNKNOWN;
+  return SM_SHELLCORE_KIT_RETAIL;
 }
 
 const char *sm_shellcore_kit_name(sm_shellcore_kit_t kit) {
