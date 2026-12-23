@@ -22,6 +22,7 @@
 #include "sm_install_queue.h"
 #include "sm_manual.h"
 #include "sm_exec_permissions.h"
+#include "sm_storage.h"
 #include "sm_self.h"
 #include "sm_shellcore_service.h"
 
@@ -586,6 +587,34 @@ static bool is_local_ufs_or_bfs(const char *path, bool *read_only) {
          strcmp(filesystem.f_fstypename, "bfs") == 0;
 }
 
+static bool module_copy_cancelled(void *ctx) {
+  (void)ctx;
+  return sm_game_lifecycle_has_active_game();
+}
+
+static int publish_module_name(const module_case_file_t *file, const char *target) {
+  if (link(file->path, target) == 0)
+    return 0;
+  if (errno != EOPNOTSUPP && errno != ENOSYS)
+    return -1;
+
+  // BFS may reject hard links. The storage copier creates the target with
+  // O_EXCL and flushes it before returning. Never overwrite an existing name.
+  if (sm_storage_copy_path_progress(file->path, target, NULL,
+                                    module_copy_cancelled, NULL) != 0)
+    return -1;
+  module_case_file_t current = *file;
+  struct stat copy;
+  if (lstat(target, &copy) != 0 || lstat(current.path, &current.st) != 0)
+    return -1;
+  if (!S_ISREG(copy.st_mode) || copy.st_size != file->st.st_size ||
+      module_case_file_fingerprint(&current) != module_case_file_fingerprint(file)) {
+    errno = EAGAIN;
+    return -1;
+  }
+  return 0;
+}
+
 // Repairs executable permissions and module filename case for one source.
 // Normal scanner passes also catch in-place writes without new vnode watches.
 // Parse metadata only when this directory's library snapshot changes.
@@ -672,8 +701,7 @@ static void repair_game_executables_for_source(const char *path) {
     if (should_stop_requested() || runtime_sleep_mode_active() ||
         sm_game_lifecycle_has_active_game())
       goto cleanup;
-    // link() publishes the new name atomically without replacing another file.
-    if (link(file->path, target) != 0) {
+    if (publish_module_name(file, target) != 0) {
       if (errno == EEXIST) {
         ++conflicts;
       } else {
@@ -707,7 +735,7 @@ static void repair_game_executables_for_source(const char *path) {
       goto cleanup;
     fingerprint += module_case_file_fingerprint(&current);
   }
-  if (!module_exec_incomplete)
+  if (!module_exec_incomplete && !failures)
     store_module_case_fingerprint(path, fingerprint);
   if (fixed || conflicts || failures)
     log_debug("  [SELF] filename case: root=%s fixed=%zu conflicts=%zu failures=%zu",
