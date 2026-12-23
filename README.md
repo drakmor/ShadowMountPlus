@@ -295,6 +295,8 @@ You can also use a `backports/` directory under a configured scan root. Backport
 
 For compatible titles, fakelib can be controlled globally or per game. In the web interface, select **Default**, **Full**, **Emulators only**, or **Disabled** from the game's fakelib settings. Global fakelib defaults to `/data/shadowmount/fakelib`; the emulator library directory defaults to `/data/shadowmount/emus`.
 
+When both the game and a separate backport contain a `fakelib` directory, the cache combines their files. The backport wins on matching filenames. Global priority and emulator settings still apply. A selected `fakelib2` directory remains exclusive.
+
 Optional AMPR auto-update is controlled by `[emulators] auto_update_ampr` and is **off by default**. You may enable it when you want automatic update checks rather than managing the library manually.
 
 > [!IMPORTANT]
