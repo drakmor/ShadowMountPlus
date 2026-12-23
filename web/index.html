@@ -4907,32 +4907,6 @@
         switchView(views[(index + direction + views.length) % views.length]);
       }
 
-      function initializeTabHistory() {
-        if (!playStationBrowser) return;
-        // The console reserves L1/R1 for browser Back/Forward. Keep three
-        // same-document entries and return to the middle after each step,
-        // so both directions remain available without growing the history.
-        const slot = value => value && value.shadowmountTabs === 1 &&
-          [-1, 0, 1].includes(value.slot) ? value.slot : null;
-        window.addEventListener("popstate", event => {
-          const direction = slot(event.state);
-          if (direction === null || direction === 0) return;
-          switchMainTab(direction);
-          history.go(-direction);
-        });
-        try {
-          const current = slot(history.state);
-          if (current !== null) {
-            if (current !== 0) history.go(-current);
-            return;
-          }
-          history.replaceState({ shadowmountTabs: 1, slot: -1 }, "");
-          history.pushState({ shadowmountTabs: 1, slot: 0 }, "");
-          history.pushState({ shadowmountTabs: 1, slot: 1 }, "");
-          history.back();
-        } catch (_) { /* Keyboard/Gamepad navigation remains available. */ }
-      }
-
       function navigate(direction) {
         navigation.focusNavigation = true;
         const controls = focusableControls();
@@ -5816,9 +5790,9 @@
         const aliases = { Left: "ArrowLeft", Right: "ArrowRight", Up: "ArrowUp", Down: "ArrowDown", Esc: "Escape", Spacebar: " " };
         const legacyKeys = { 9: "Tab", 13: "Enter", 27: "Escape", 32: " ", 33: "PageUp", 34: "PageDown", 37: "ArrowLeft", 38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown", 166: "BrowserBack", 167: "BrowserForward" };
         const key = aliases[event.key] || (event.key && event.key !== "Unidentified" ? event.key : legacyKeys[event.keyCode]);
-        if (playStationBrowser && (key === "BrowserBack" || key === "BrowserForward")) {
+        if (playStationBrowser && key === "BrowserForward") {
           event.preventDefault();
-          if (!event.repeat) switchMainTab(key === "BrowserBack" ? -1 : 1);
+          if (!event.repeat) switchMainTab(1);
           return;
         }
         if (!dialog && !isNativeEditor(document.activeElement) && !event.altKey && !event.ctrlKey && !event.metaKey &&
@@ -6048,7 +6022,14 @@
       document.querySelectorAll(".language-choice").forEach(choice => {
         choice.addEventListener("click", () => selectLanguage(choice.dataset.language));
       });
-      $("includeSize").addEventListener("change", refreshLibrary);
+      const sizeToggle = $("includeSize");
+      try { sizeToggle.checked = localStorage.getItem("shadowmount.includeSize") === "1"; }
+      catch (_) { /* Storage may be disabled. */ }
+      sizeToggle.addEventListener("change", () => {
+        try { localStorage.setItem("shadowmount.includeSize", sizeToggle.checked ? "1" : "0"); }
+        catch (_) { /* Keep the selection for this page. */ }
+        refreshLibrary();
+      });
       $("refreshBtn").addEventListener("click", refreshAll);
       $("scanBtn").addEventListener("click", requestScan);
       $("cancelTransfer").addEventListener("click", cancelStorageJob);
@@ -6100,7 +6081,6 @@
       $("smbGuestAccess").addEventListener("change", syncSmbAuthControls);
       $("smbClearPassword").addEventListener("change", syncSmbAuthControls);
       applyLanguage(currentLanguage);
-      initializeTabHistory();
       Promise.all([refreshAll(), refreshManual(), refreshSettings(), refreshStorageJob(), refreshSmbConnections()]);
     })();
   </script>
