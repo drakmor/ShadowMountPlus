@@ -4973,14 +4973,66 @@
         }
         window.scrollTo(0, 0);
         focusControl($({ library: "libraryTab", console: "consoleTab", packages: "packagesTab" }[view]));
+        syncTabHistory();
         if (view === "packages") { refreshPackages(); refreshStorage(); }
       }
 
-      function switchMainTab(direction) {
+      function switchMainTab(direction, source = "key") {
         if (activeDialog() || (!playStationBrowser && isNativeEditor(document.activeElement))) return;
+        if (playStationBrowser) {
+          // One shoulder press can also arrive through the Gamepad API.
+          const now = performance.now(), last = navigation.lastTabInput;
+          if (last && last.source !== source && last.direction === direction && now - last.time < 120) return;
+          navigation.lastTabInput = { source, direction, time: now };
+        }
         const views = ["library", "packages", "console"];
         const index = views.indexOf(navigation.view);
         switchView(views[(index + direction + views.length) % views.length]);
+      }
+
+      function initializeTabHistory() {
+        const noop = () => {};
+        if (!playStationBrowser) return noop;
+        // Some PS5 browsers expose L1/R1 only as Back/Forward. Keep the
+        // library at the first entry so Circle can still leave the card.
+        const readSlot = state => state?.shadowmountTabs === 1 && [-1, 0, 1].includes(state.slot)
+          ? state.slot : null;
+        let current, pending = null;
+        try {
+          current = readSlot(history.state);
+          if (current === null) {
+            history.replaceState({ shadowmountTabs: 1, slot: -1 }, "");
+            history.pushState({ shadowmountTabs: 1, slot: 0 }, "");
+            history.pushState({ shadowmountTabs: 1, slot: 1 }, "");
+            current = 1;
+          }
+        } catch (_) { return noop; }
+
+        function sync() {
+          if (pending !== null || current === null) return;
+          const target = navigation.view === "library" && !activeDialog() ? -1 : 0;
+          if (current === target) return;
+          pending = target;
+          try { history.go(target - current); }
+          catch (_) { pending = current = null; }
+        }
+        window.addEventListener("popstate", event => {
+          const next = readSlot(event.state);
+          const previous = current;
+          const restoring = next === pending;
+          current = next;
+          pending = null;
+          if (next === null) return;
+          if (!restoring && previous !== null && next !== previous) {
+            const direction = next < previous ? -1 : 1;
+            if (activeDialog()) {
+              if (direction < 0) goBack();
+            } else switchMainTab(direction, "history");
+          }
+          sync();
+        });
+        sync();
+        return sync;
       }
 
       function navigate(direction) {
@@ -5844,6 +5896,7 @@
 
       function syncDialogFocus() {
         const dialog = activeDialog();
+        syncTabHistory();
         if (playStationBrowser) {
           if (dialog) dialog.inert = false;
           else {
@@ -5882,9 +5935,10 @@
         const aliases = { Left: "ArrowLeft", Right: "ArrowRight", Up: "ArrowUp", Down: "ArrowDown", Esc: "Escape", Spacebar: " " };
         const legacyKeys = { 9: "Tab", 13: "Enter", 27: "Escape", 32: " ", 33: "PageUp", 34: "PageDown", 37: "ArrowLeft", 38: "ArrowUp", 39: "ArrowRight", 40: "ArrowDown", 166: "BrowserBack", 167: "BrowserForward" };
         const key = aliases[event.key] || (event.key && event.key !== "Unidentified" ? event.key : legacyKeys[event.keyCode]);
-        if (playStationBrowser && key === "BrowserForward") {
+        if (playStationBrowser && (key === "BrowserForward" ||
+            (key === "BrowserBack" && !dialog && navigation.view === "console"))) {
           event.preventDefault();
-          if (!event.repeat) switchMainTab(1);
+          if (!event.repeat) switchMainTab(key === "BrowserForward" ? 1 : -1);
           return;
         }
         if (!dialog && !isNativeEditor(document.activeElement) && !event.altKey && !event.ctrlKey && !event.metaKey &&
@@ -5964,7 +6018,7 @@
         const repeatable = ["up", "down", "left", "right"].includes(command);
         if (command && (changed || (repeatable && now >= navigation.padRepeatAt))) {
           if (now - navigation.keyboardAt > 100) {
-            if (command === "previousTab" || command === "nextTab") switchMainTab(command === "previousTab" ? -1 : 1);
+            if (command === "previousTab" || command === "nextTab") switchMainTab(command === "previousTab" ? -1 : 1, "gamepad");
             else if (command === "back") goBack();
             else if (command === "accept") {
               const target = document.activeElement;
@@ -6087,6 +6141,7 @@
           $("games").querySelectorAll(".game-open").forEach(item => { item.tabIndex = playStationBrowser || item === event.target ? 0 : -1; });
         }
       });
+      const syncTabHistory = initializeTabHistory();
       const dialogObserver = new MutationObserver(syncDialogFocus);
       document.querySelectorAll(".modal").forEach(dialog => dialogObserver.observe(dialog, { attributes: true, attributeFilter: ["hidden"] }));
       document.addEventListener("keydown", handleNavigationKey);

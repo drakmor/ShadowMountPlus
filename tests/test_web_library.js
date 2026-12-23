@@ -52,6 +52,100 @@ assert.equal(ids(), "A");
 assert.equal(games.map(game => game.title_id).join(""), "ABC");
 console.log("Library sorting, filtering, translations and persistence passed");
 
+function testTabNavigation() {
+  const entries = [null], tasks = [];
+  let index = 0, onPop, time = 500;
+  const history = {
+    get state() { return entries[index]; },
+    replaceState(state) { entries[index] = state; },
+    pushState(state) { entries.splice(++index, Infinity, state); },
+    go(delta) {
+      tasks.push(() => {
+        assert(index + delta >= 0 && index + delta < entries.length);
+        index += delta;
+        onPop({ state: entries[index] });
+      });
+    }
+  };
+  const flush = () => {
+    for (let n = 0; tasks.length; ++n) {
+      assert(n < 5, "history must settle without cycling");
+      tasks.shift()();
+    }
+  };
+  const navigation = { view: "library", keyboardAt: 0 };
+  const elements = {};
+  const element = id => elements[id] ??= {
+    hidden: true, classList: { toggle() {} }, setAttribute() {}, querySelectorAll: () => []
+  };
+  const modal = element("modal");
+  const pad = { connected: true, mapping: "standard", buttons: [] };
+  const ui = {
+    history, navigation, playStationBrowser: true, performance: { now: () => time },
+    window: { addEventListener(type, cb) { if (type === "popstate") onPop = cb; }, scrollTo() {} },
+    document: { activeElement: { tagName: "BUTTON" }, querySelector: element },
+    navigator: { getGamepads: () => [pad] }, requestAnimationFrame: () => 1,
+    $: element, activeDialog: () => modal.hidden ? null : modal,
+    closeModal() { modal.hidden = true; }, state: {}, focusControl() {}, refreshPackages() {}, refreshStorage() {}
+  };
+  const program = section("function switchView(", "function navigate(") +
+    section("function goBack(", "function syncDialogFocus(") +
+    section("function handleNavigationKey(", "function startGamepad(") +
+    section("function isNativeEditor(", "function activateNativeEditor(") +
+    "const syncTabHistory = initializeTabHistory();";
+  vm.runInNewContext(program, ui);
+  const key = value => {
+    time += 250;
+    let consumed = false;
+    ui.handleNavigationKey({ key: value, preventDefault() { consumed = true; } });
+    flush();
+    return consumed;
+  };
+  const step = (direction, expected) => {
+    time += 250;
+    history.go(direction);
+    flush();
+    assert.equal(navigation.view, expected);
+  };
+  flush();
+  assert.equal(index, 0);
+  assert(!key("Escape") && !key("BrowserBack"));
+  for (let cycle = 0; cycle < 3; ++cycle) {
+    step(1, "packages");
+    step(1, "console");
+    step(-1, "packages");
+    step(-1, "library");
+    assert.equal(index, 0);
+  }
+  assert.equal(entries.length, 3);
+  ui.switchView("console");
+  flush();
+  step(1, "library");
+  assert.equal(index, 0);
+  assert(key("L1"));
+  assert.equal(navigation.view, "console");
+  assert(key("R1"));
+  assert.equal(navigation.view, "library");
+  assert.equal(index, 0);
+  modal.hidden = false;
+  vm.runInNewContext("syncTabHistory()", ui);
+  flush();
+  step(-1, "library");
+  assert(modal.hidden);
+  assert.equal(index, 0);
+  step(1, "packages");
+  pad.buttons[5] = { pressed: true };
+  ui.pollGamepad(time + 1);
+  assert.equal(navigation.view, "packages", "one R1 press must move only once");
+  assert(key("Escape"));
+  assert.equal(index, 0);
+  assert.equal(navigation.view, "library");
+  vm.runInNewContext(program, { ...ui, playStationBrowser: false, history: null });
+  console.log("PS5 tab history, shoulder buttons, Circle and dialog navigation passed");
+}
+
+testTabNavigation();
+
 async function testFolderInstallation() {
   assert(labels.every(locale => locale.packageInstallAll && locale.packageMultipleBases));
   const controls = {};
