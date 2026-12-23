@@ -11,6 +11,8 @@
 #define X86_PAGE_VALID 0x001ull
 #define X86_PAGE_LARGE 0x080ull
 #define SCE_AUTHID_DEBUGGER 0x4800000000010003ull
+#define SHELLCORE_ATTACH_MAX_ATTEMPTS 5u
+#define SHELLCORE_ATTACH_RETRY_DELAY_US 200000u
 
 static int privileged_ptrace(int request, pid_t pid, void *address, int data) {
   static const uint8_t k_priv_caps[16] = {
@@ -57,15 +59,50 @@ static bool wait_for_remote_stop(pid_t pid) {
   do {
     result = waitpid(pid, &status, 0);
   } while (result < 0 && errno == EINTR);
-  return result == pid && WIFSTOPPED(status);
+  if (result == pid && WIFSTOPPED(status))
+    return true;
+  if (result >= 0)
+    errno = ECHILD;
+  return false;
 }
 
 bool sm_remote_process_attach(pid_t pid) {
-  if (pid <= 0 || privileged_ptrace(PT_ATTACH, pid, NULL, 0) != 0)
+  if (pid <= 0) {
+    errno = EINVAL;
     return false;
-  if (wait_for_remote_stop(pid))
-    return true;
-  (void)privileged_ptrace(PT_DETACH, pid, NULL, 0);
+  }
+  for (unsigned attempt = 1; attempt <= SHELLCORE_ATTACH_MAX_ATTEMPTS; ++attempt) {
+    errno = 0;
+    if (privileged_ptrace(PT_ATTACH, pid, NULL, 0) == 0) {
+      if (wait_for_remote_stop(pid)) {
+        if (attempt > 1)
+          log_debug("  [SHELLCORE] attached to pid=%ld attempt=%u/%u",
+                    (long)pid, attempt, SHELLCORE_ATTACH_MAX_ATTEMPTS);
+        return true;
+      }
+      int error = errno ? errno : EIO;
+      log_debug("  [SHELLCORE] attach wait failed: pid=%ld errno=%d (%s)",
+                (long)pid, error, strerror(error));
+      // Do not attach again after a successful PT_ATTACH. Cleanup must finish
+      // before another caller can safely take ownership of the process.
+      if (privileged_ptrace(PT_DETACH, pid, NULL, 0) != 0) {
+        int detach_error = errno ? errno : EIO;
+        log_debug("  [SHELLCORE] attach cleanup failed: pid=%ld errno=%d (%s)",
+                  (long)pid, detach_error, strerror(detach_error));
+      }
+      errno = error;
+      return false;
+    }
+    int error = errno ? errno : EIO;
+    log_debug("  [SHELLCORE] attach failed: pid=%ld attempt=%u/%u errno=%d (%s)",
+              (long)pid, attempt, SHELLCORE_ATTACH_MAX_ATTEMPTS,
+              error, strerror(error));
+    if (attempt == SHELLCORE_ATTACH_MAX_ATTEMPTS || error == ESRCH || error == EINVAL) {
+      errno = error;
+      return false;
+    }
+    (void)sceKernelUsleep(SHELLCORE_ATTACH_RETRY_DELAY_US);
+  }
   return false;
 }
 

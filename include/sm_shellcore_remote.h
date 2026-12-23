@@ -19,6 +19,7 @@ bool sm_shellcore_remote_profile_available(void);
 // Resolve and validate every lifecycle target in a running SceShellCore.
 bool sm_shellcore_remote_resolve(pid_t pid, sm_shellcore_remote_t *remote_out);
 // Stop/continue a remote process while executable bytes are inspected/patched.
+// Attach retries up to five times, 200 ms apart, and preserves errno on failure.
 bool sm_remote_process_attach(pid_t pid);
 bool sm_remote_process_detach(pid_t pid);
 // Read or write another process while handling post-8.20 write restrictions.

@@ -590,7 +590,9 @@ static bool install_hooks_for_pid(pid_t pid) {
   uint8_t bridge[SM_SHELLCORE_BRIDGE_MAX_BLOB_SIZE] = {0};
 
   if (!sm_remote_process_attach(pid)) {
-    log_debug("  [SHELLCORE] failed to attach to pid=%ld", (long)pid);
+    int error = errno;
+    log_debug("  [SHELLCORE] failed to attach to pid=%ld errno=%d (%s)",
+              (long)pid, error, strerror(error));
     return false;
   }
 

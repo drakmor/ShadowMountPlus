@@ -22,12 +22,23 @@ def main():
         if not function:
             raise RuntimeError('Cannot find privileged_ptrace')
         (build / 'remote_ptrace.inc').write_text(function.group(0), encoding='utf-8')
+        attach_names = ('wait_for_remote_stop', 'sm_remote_process_attach')
+        attach_functions = []
+        for name in attach_names:
+            match = re.search(r'^(?:static )?bool ' + name + r'\([^;{]*\) \{.*?^\}',
+                              source, re.MULTILINE | re.DOTALL)
+            if not match:
+                raise RuntimeError('Cannot find ' + name)
+            attach_functions.append(match.group(0))
+        attach_defines = re.findall(r'^#define SHELLCORE_ATTACH_.*$', source, re.MULTILINE)
+        (build / 'remote_attach.inc').write_text(
+            '\n'.join(attach_defines + attach_functions), encoding='utf-8')
         source = (root / 'src/sm_shellcore_hooks.c').read_text(encoding='utf-8')
         # Linux socket constants differ; inspect the bridge without executing it.
         source = re.sub(r'_Static_assert\((?:SOL_SOCKET|SO_SNDTIMEO|SO_RCVTIMEO)\b.*?;',
                         '', source, flags=re.DOTALL)
         (build / 'shellcore_hooks.inc').write_text(source, encoding='utf-8')
-        for test in ('remote', 'hooks'):
+        for test in ('remote', 'attach', 'hooks'):
             binary = build / test
             command = shlex.split(os.environ.get('CC', 'cc')) + [
                 '-std=gnu11', '-O1', '-g', '-pthread', '-Wall', '-Wextra', '-Werror',
