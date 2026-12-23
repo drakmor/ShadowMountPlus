@@ -6,8 +6,6 @@ static const char *const g_uk_ua[SM_L10N_COUNT] = {
     /* English: ShadowMount+ v%s\n© Drakmor and Community\nControl: http://%s:%u */
     [SM_L10N_STARTUP_WEB] =
         "ShadowMount+ v%s\n© Drakmor і спільнота\nКерування: http://%s:%u",
-    /* English: ShadowMount+: recursive_scan=1 is deprecated, using scan_depth=2. */
-    [SM_L10N_RECURSIVE_SCAN_DEPRECATED] = "ShadowMount+: параметр recursive_scan=1 застарів; використовується scan_depth=2.",
     /* English: ShadowMount+: scan depth %u enabled. */
     [SM_L10N_SCAN_DEPTH_ENABLED] = "ShadowMount+: увімкнено глибину сканування %u.",
     /* English: Backport overlay failed: %s\n%s\n0x%08X */
@@ -80,4 +78,6 @@ static const char *const g_uk_ua[SM_L10N_COUNT] = {
     [SM_L10N_GAME_ERROR] = "Помилка у грі %s:\n%s",
     /* English: External drive %s connected */
     [SM_L10N_USB_CONNECTED] = "Зовнішній диск %s підключено.",
+    /* English: ShadowMount+\nCould not load configuration. Check\n%s */
+    [SM_L10N_CONFIG_LOAD_FAILED] = "ShadowMount+\nНе вдалося завантажити налаштування. Перевірте журнал\n%s",
 };

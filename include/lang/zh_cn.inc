@@ -6,8 +6,6 @@ static const char *const g_zh_cn[SM_L10N_COUNT] = {
     /* English: ShadowMount+ v%s\n© Drakmor and Community\nControl: http://%s:%u */
     [SM_L10N_STARTUP_WEB] =
         "ShadowMount+ v%s\n© Drakmor 与社区\n管理: http://%s:%u",
-    /* English: ShadowMount+: recursive_scan=1 is deprecated, using scan_depth=2. */
-    [SM_L10N_RECURSIVE_SCAN_DEPRECATED] = "ShadowMount+: recursive_scan=1 已弃用，将使用 scan_depth=2。",
     /* English: ShadowMount+: scan depth %u enabled. */
     [SM_L10N_SCAN_DEPTH_ENABLED] = "ShadowMount+: 已启用扫描深度 %u。",
     /* English: Backport overlay failed: %s\n%s\n0x%08X */
@@ -80,4 +78,6 @@ static const char *const g_zh_cn[SM_L10N_COUNT] = {
     [SM_L10N_GAME_ERROR] = "游戏 %s 出错:\n%s",
     /* English: External drive %s connected */
     [SM_L10N_USB_CONNECTED] = "外部驱动器 %s 已连接。",
+    /* English: ShadowMount+\nCould not load configuration. Check\n%s */
+    [SM_L10N_CONFIG_LOAD_FAILED] = "ShadowMount+\n无法加载配置。请查看日志\n%s",
 };

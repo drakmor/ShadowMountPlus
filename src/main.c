@@ -596,6 +596,7 @@ int main(void) {
   (void)rename(LOG_FILE, LOG_FILE_PREV);
   if (!ensure_runtime_config_file() || !sm_config_prepare_files() || !load_runtime_config()) {
     printf("[CFG] Configuration could not be loaded/migrated: %s. Original files retained.\n", strerror(errno));
+    notify_system_l10n(SM_L10N_CONFIG_LOAD_FAILED, LOG_FILE);
     cleanup_kstuff_noautomount_file();
     sceUserServiceTerminate();
     return 1;

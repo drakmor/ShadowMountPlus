@@ -6,8 +6,6 @@ static const char *const g_ja_jp[SM_L10N_COUNT] = {
     /* English: ShadowMount+ v%s\n© Drakmor and Community\nControl: http://%s:%u */
     [SM_L10N_STARTUP_WEB] =
         "ShadowMount+ v%s\n© Drakmor とコミュニティ\n管理: http://%s:%u",
-    /* English: ShadowMount+: recursive_scan=1 is deprecated, using scan_depth=2. */
-    [SM_L10N_RECURSIVE_SCAN_DEPRECATED] = "ShadowMount+: recursive_scan=1 は非推奨です。scan_depth=2 を使用します。",
     /* English: ShadowMount+: scan depth %u enabled. */
     [SM_L10N_SCAN_DEPTH_ENABLED] = "ShadowMount+: スキャン深度 %u が有効です。",
     /* English: Backport overlay failed: %s\n%s\n0x%08X */
@@ -80,4 +78,6 @@ static const char *const g_ja_jp[SM_L10N_COUNT] = {
     [SM_L10N_GAME_ERROR] = "ゲーム %s のエラー:\n%s",
     /* English: External drive %s connected */
     [SM_L10N_USB_CONNECTED] = "外付けドライブ %s が接続されました。",
+    /* English: ShadowMount+\nCould not load configuration. Check\n%s */
+    [SM_L10N_CONFIG_LOAD_FAILED] = "ShadowMount+\n設定を読み込めませんでした。次のログを確認してください。\n%s",
 };
