@@ -1285,7 +1285,7 @@ paths:
       operationId: updatePackageQueue
       summary: Manage the payload-owned sequential local PKG queue
       tags: [Packages]
-      description: Up to 32 remaining packages, including the active entry. Queued bases permit adding their patches and DLC. Entries are removed only after successful installation. Errors, cancellation and rest mode stop the batch and retain the interrupted entry and following entries for manual restart. Clear removes waiting entries; the active entry cannot be removed. Start uses the shared storage job. Browser closure does not stop the batch.
+      description: Up to 32 remaining packages, including the active entry. Queued bases permit adding their patches and DLC. Entries are removed only after successful installation. Errors, cancellation and rest mode stop the batch and retain the interrupted entry and following entries for manual restart. Clear removes waiting entries; the active entry cannot be removed. Start uses the shared storage job. With an idle worker and empty queue, start_folder installs eligible PKGs directly in a local or SMB directory in base, patch and DLC order. Missing dependencies, multiple distinct bases for one title or more than 32 eligible packages reject the batch. Browser closure does not stop the batch.
       requestBody:
         required: true
         content:
@@ -1293,8 +1293,8 @@ paths:
             schema:
               type: object
               properties:
-                action: {type: string, enum: [status, add, remove, clear, start], default: status}
-                path: {type: string, maxLength: 1023, description: Required for add and remove.}
+                action: {type: string, enum: [status, add, remove, clear, start, start_folder], default: status}
+                path: {type: string, maxLength: 1023, description: "File for add or remove, directory for start_folder."}
                 only_if_idle: {type: boolean, default: false, description: For clear; refuse without changing entries if a storage job is active or the service is stopping.}
       responses:
         "200":
@@ -2679,7 +2679,7 @@ components:
     OperationErrorReason:
       type: string
       description: Stable reason code for localized operation errors; empty for generic errno failures.
-      enum: ["", rest_mode, game_active, install_pending, runtime_prepared, scanner_busy, runtime_busy, title_unmount_busy, image_unmount_busy, unpack_mounted, storage_busy, storage_unavailable, usb_disk_busy, usb_mount_busy, usb_partition_busy, usb_image_busy, usb_mount_changed, usb_eject_unconfirmed, usb_eject_failed, pkg_invalid, pkg_base_missing, pkg_stream_lost, pkg_source_changed, pkg_already_installed, pkg_queued, pkg_queue_full]
+      enum: ["", rest_mode, game_active, install_pending, runtime_prepared, scanner_busy, runtime_busy, title_unmount_busy, image_unmount_busy, unpack_mounted, storage_busy, storage_unavailable, usb_disk_busy, usb_mount_busy, usb_partition_busy, usb_image_busy, usb_mount_changed, usb_eject_unconfirmed, usb_eject_failed, pkg_invalid, pkg_base_missing, pkg_stream_lost, pkg_source_changed, pkg_already_installed, pkg_queued, pkg_queue_full, pkg_multiple_bases]
 
     PackageListing:
       type: object

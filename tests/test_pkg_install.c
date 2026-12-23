@@ -20,6 +20,8 @@ static bool cancel_before_submit, fail_submit;
 #define sm_shellcore_end_external_mutation() ((void)0)
 #define sm_scanner_end_external_mutation() ((void)0)
 #define sm_shellcore_title_is_protected(title) false
+#define api_listener_stop_requested(ctx) false
+#define sm_pkg_is_installed_content_path(path) false
 #define should_stop_requested() false
 #define runtime_sleep_mode_active() false
 #define invalidate_app_db_title_cache() ((void)0)
@@ -44,7 +46,16 @@ static int resolve_package_path(const char *path, char *out, bool directory) {
 }
 
 bool sm_pkg_parse_file(const char *path, const struct stat *st, sm_pkg_info_t *info) {
-  assert(!st);
+  if (st) {
+    const char *name = strrchr(path, '/') + 1;
+    if (name[0] == 'x') return false;
+    memset(info, 0, sizeof(*info));
+    info->pkg_kind = *name == 'b' ? PKG_KIND_BASE : *name == 'p' ? PKG_KIND_PATCH : PKG_KIND_DLC;
+    strlcpy(info->title_id, "GAME", sizeof(info->title_id));
+    strlcpy(info->path, path, sizeof(info->path));
+    strlcpy(info->content_id, name + 1, sizeof(info->content_id));
+    return true;
+  }
   info->pkg_kind = g_storage_job.pkg_current_kind;
   info->source_size = 100;
   strlcpy(info->path, path, sizeof(info->path));
@@ -54,6 +65,7 @@ bool sm_pkg_parse_file(const char *path, const struct stat *st, sm_pkg_info_t *i
 
 static bool package_base_installed(const char *title, bool *installed) {
   (void)title;
+  if (!installed) return g_storage_job.pkg_current_kind != PKG_KIND_BASE;
   *installed = g_storage_job.pkg_current_kind != PKG_KIND_BASE;
   return *installed;
 }
@@ -148,7 +160,61 @@ static void install(pkg_kind_t kind, const char *path, const char *uri, int expe
   assert(g_storage_job.pkg_queue_count == (queued && expected != 0));
 }
 
+static void make_fixture(const char *name) {
+  FILE *file = fopen(name, "wb");
+  assert(file && fclose(file) == 0);
+}
+
+static void test_folder_batch(void) {
+  package_batch_t *batch = calloc(1, sizeof(*batch));
+  assert(batch && !mkdir("folder", 0700));
+  make_fixture("folder/d1.pkg");
+  make_fixture("folder/p1.pkg");
+  make_fixture("folder/x-invalid.pkg");
+  make_fixture("folder/ignore.txt");
+  assert(!mkdir("folder/nested.pkg", 0700));
+  g_storage_job.pkg_current_kind = PKG_KIND_BASE;
+  assert(collect_folder_packages("folder", batch) == ENOENT);
+  batch->count = 0;
+  make_fixture("folder/b1.pkg");
+  make_fixture("folder/D1.pkg");
+  assert(!collect_folder_packages("folder", batch));
+  assert(batch->count == 3 && batch->entries[0].pkg_kind == PKG_KIND_BASE &&
+         batch->entries[1].pkg_kind == PKG_KIND_PATCH && batch->entries[2].pkg_kind == PKG_KIND_DLC);
+
+  // Exercise the real worker loop with a single start for the full batch.
+  expected_uri = "/user/data/game.pkg";
+  g_storage_job.pkg_queue_count = batch->count;
+  g_storage_job.pkg_queue_running = true;
+  for (size_t i = 0; i < batch->count; ++i) {
+    g_storage_job.pkg_queue[i] = batch->entries[i];
+    strlcpy(g_storage_job.pkg_queue[i].path, "/data/game.pkg", MAX_PATH);
+  }
+  assert(prepare_next_package_locked());
+  result = -1;
+  package_install_thread((void *)(uintptr_t)1);
+  assert(!result && submissions == 3 && g_storage_job.pkg_queue_completed == 3);
+  assert(!g_storage_job.pkg_queue_running && !g_storage_job.pkg_queue_count);
+
+  batch->count = 0;
+  assert(!collect_folder_packages("folder", batch) && batch->count == 2);
+  g_storage_job.pkg_current_kind = PKG_KIND_BASE;
+  make_fixture("folder/b2.PKG");
+  batch->count = 0;
+  assert(collect_folder_packages("folder", batch) == EEXIST);
+  for (unsigned i = 0; i <= SM_PKG_QUEUE_MAX; ++i) {
+    char name[64];
+    snprintf(name, sizeof(name), "folder/d%u.pkg", i);
+    make_fixture(name);
+  }
+  batch->count = 0;
+  assert(collect_folder_packages("folder", batch) == ENOSPC);
+  assert(!g_storage_job.pkg_queue_count);
+  free(batch);
+}
+
 int main(void) {
+  test_folder_batch();
   install(PKG_KIND_BASE, "/data/game.pkg", "/user/data/game.pkg", 0);
   install(PKG_KIND_PATCH, "/mnt/usb0/my patch.pkg", "/mnt/usb0/my patch.pkg", 0);
   install(PKG_KIND_DLC, "/data/dlc.pkg", "/user/data/dlc.pkg", 0);

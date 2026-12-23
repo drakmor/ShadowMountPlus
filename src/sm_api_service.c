@@ -199,6 +199,11 @@ typedef struct {
   pkg_kind_t pkg_current_kind;
 } storage_job_snapshot_t;
 
+typedef struct {
+  sm_pkg_info_t entries[SM_PKG_QUEUE_MAX];
+  size_t count;
+} package_batch_t;
+
 static sm_api_service_state_t g_api = {
     .mutex = PTHREAD_MUTEX_INITIALIZER,
     .cond = PTHREAD_COND_INITIALIZER,
@@ -221,7 +226,8 @@ static void handle_storage_eject(struct MHD_Connection *connection, struct json_
 static void handle_file_listing(struct MHD_Connection *connection, struct json_object *request, bool packages);
 static void handle_backport_operation(struct MHD_Connection *connection, struct json_object *request,
                                       game_storage_operation_t operation);
-static void handle_package_install(struct MHD_Connection *connection, struct json_object *request, bool streaming, bool from_queue);
+static void handle_package_install(struct MHD_Connection *connection, struct json_object *request,
+                                   bool streaming, bool from_queue, const package_batch_t *batch);
 static void handle_package_queue(struct MHD_Connection *connection, struct json_object *request);
 static void handle_source_install(struct MHD_Connection *connection, struct json_object *request);
 static void handle_source_delete(struct MHD_Connection *connection, struct json_object *request);
@@ -2204,6 +2210,7 @@ static const char *operation_error_message(int status, const char *reason) {
       {"pkg_source_changed", "the PKG changed during installation"},
       {"pkg_already_installed", "the base game is already installed"},
       {"pkg_queued", "the package is already queued"},
+      {"pkg_multiple_bases", "multiple base packages for the same title"},
       {"pkg_queue_full", "the installation queue is full (32 packages)"},
   };
   if (reason && reason[0] != '\0') {
@@ -3199,11 +3206,11 @@ static void dispatch_request(struct MHD_Connection *connection,
   } else if (strcmp(route, SM_API_ROUTE_BACKPORT_DELETE) == 0) {
     handle_backport_operation(connection, json, GAME_STORAGE_DELETE);
   } else if (strcmp(route, SM_API_ROUTE_PACKAGE_INSTALL) == 0) {
-    handle_package_install(connection, json, false, false);
+    handle_package_install(connection, json, false, false, NULL);
   } else if (strcmp(route, SM_API_ROUTE_PACKAGE_QUEUE) == 0) {
     handle_package_queue(connection, json);
   } else if (strcmp(route, SM_API_ROUTE_PACKAGE_STREAM) == 0) {
-    handle_package_install(connection, json, true, false);
+    handle_package_install(connection, json, true, false, NULL);
   } else if (strcmp(route, SM_API_ROUTE_PACKAGE_RANGE) == 0) {
     handle_package_range(connection, json);
   } else {
@@ -4801,6 +4808,12 @@ static bool package_base_queued_locked(const char *title_id) {
   return false;
 }
 
+static bool same_package(const sm_pkg_info_t *a, const sm_pkg_info_t *b) {
+  return !strcmp(a->path, b->path) ||
+      (a->pkg_kind == b->pkg_kind && !strcmp(a->content_id, b->content_id) &&
+       !strcmp(a->app_ver, b->app_ver));
+}
+
 static int enqueue_package_locked(const sm_pkg_info_t *info, bool installed) {
   if (info->pkg_kind == PKG_KIND_BASE && installed && !sm_pkg_is_media_remaster(info)) return EALREADY;
   if (info->pkg_kind != PKG_KIND_BASE && !installed &&
@@ -4808,13 +4821,80 @@ static int enqueue_package_locked(const sm_pkg_info_t *info, bool installed) {
   if (g_storage_job.operation == GAME_STORAGE_INSTALL && storage_job_is_active(g_storage_job.state) &&
       !strcmp(g_storage_job.source, info->path)) return EEXIST;
   for (size_t i = 0; i < g_storage_job.pkg_queue_count; ++i)
-    if (!strcmp(g_storage_job.pkg_queue[i].path, info->path) ||
-        (g_storage_job.pkg_queue[i].pkg_kind == info->pkg_kind &&
-         !strcmp(g_storage_job.pkg_queue[i].content_id, info->content_id) &&
-         !strcmp(g_storage_job.pkg_queue[i].app_ver, info->app_ver))) return EEXIST;
+    if (same_package(&g_storage_job.pkg_queue[i], info)) return EEXIST;
   if (g_storage_job.pkg_queue_count == SM_PKG_QUEUE_MAX) return ENOSPC;
   g_storage_job.pkg_queue[g_storage_job.pkg_queue_count++] = *info;
   if (g_storage_job.pkg_queue_running) ++g_storage_job.pkg_queue_total;
+  return 0;
+}
+
+static int compare_folder_packages(const void *left, const void *right) {
+  const sm_pkg_info_t *a = left, *b = right;
+  // PKG_KIND_BASE, PKG_KIND_PATCH, PKG_KIND_DLC in dependency order.
+  if (a->pkg_kind != b->pkg_kind) return (int)a->pkg_kind - (int)b->pkg_kind;
+  int result = strcmp(a->title_id, b->title_id);
+  if (!result) result = strcmp(a->app_ver, b->app_ver);
+  return result ? result : strcmp(a->path, b->path);
+}
+
+// Build the complete batch outside the storage lock. No browser pagination
+// or partial queue changes if the directory is unreadable or over capacity.
+static int collect_folder_packages(const char *folder, package_batch_t *batch) {
+  DIR *directory = opendir(folder);
+  if (!directory) return errno ? errno : EIO;
+  int status = 0;
+  bool installed = false;
+  for (;;) {
+    if (api_listener_stop_requested(NULL) || runtime_sleep_mode_active()) {
+      status = ECANCELED;
+      break;
+    }
+    errno = 0;
+    struct dirent *entry = readdir(directory);
+    if (!entry) {
+#ifdef SM_VFS_ENABLED
+      status = sm_vfs_dir_error(directory);
+#else
+      status = errno;
+#endif
+      break;
+    }
+    size_t n = strlen(entry->d_name);
+    if (entry->d_name[0] == '.' || n < 5 || strcasecmp(entry->d_name + n - 4, ".pkg")) continue;
+    char path[MAX_PATH];
+    int length = snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+    if (length < 0 || (size_t)length >= sizeof(path)) { status = ENAMETOOLONG; break; }
+    struct stat st;
+    if (lstat(path, &st) != 0) { status = errno ? errno : EIO; break; }
+    sm_pkg_info_t info;
+    if (!S_ISREG(st.st_mode) || sm_pkg_is_installed_content_path(path) ||
+        !sm_pkg_parse_file(path, &st, &info)) continue;
+    if (info.pkg_kind == PKG_KIND_BASE && package_base_installed(info.title_id, NULL)) {
+      installed = true;
+      continue;
+    }
+    size_t i = 0;
+    while (i < batch->count && !same_package(&batch->entries[i], &info)) ++i;
+    if (i < batch->count) continue;
+    if (batch->count == SM_PKG_QUEUE_MAX) { status = ENOSPC; break; }
+    batch->entries[batch->count++] = info;
+  }
+  closedir(directory);
+  if (status) return status;
+  if (!batch->count) return installed ? EALREADY : EINVAL;
+  qsort(batch->entries, batch->count, sizeof(batch->entries[0]), compare_folder_packages);
+  size_t bases = 0;
+  while (bases < batch->count && batch->entries[bases].pkg_kind == PKG_KIND_BASE) {
+    if (bases && !strcmp(batch->entries[bases - 1].title_id, batch->entries[bases].title_id))
+      return EEXIST;
+    ++bases;
+  }
+  for (size_t i = bases; i < batch->count; ++i) {
+    const char *title = batch->entries[i].title_id;
+    size_t j = 0;
+    while (j < bases && strcmp(batch->entries[j].title_id, title)) ++j;
+    if (j == bases && !package_base_installed(title, NULL)) return ENOENT;
+  }
   return 0;
 }
 
@@ -5601,10 +5681,11 @@ static void *package_install_thread(void *opaque) {
   }
 }
 
-static void handle_package_install(struct MHD_Connection *connection, struct json_object *request, bool streaming, bool from_queue) {
+static void handle_package_install(struct MHD_Connection *connection, struct json_object *request,
+                                   bool streaming, bool from_queue, const package_batch_t *batch) {
   const sm_config_options_t cfg = sm_config_options();
   char source[MAX_PATH];
-  const char *path = package_string(request, streaming ? "name" : "path");
+  const char *path = batch ? batch->entries[0].path : package_string(request, streaming ? "name" : "path");
   uint64_t size = 0;
   int status = 0;
   sm_pkg_info_t info = {0};
@@ -5635,7 +5716,14 @@ static void handle_package_install(struct MHD_Connection *connection, struct jso
     pthread_mutex_unlock(&g_storage_job.mutex);
     send_operation_error_response(connection, EBUSY, "storage_busy"); return;
   }
-  if (from_queue && (!g_storage_job.pkg_queue_count || strcmp(g_storage_job.pkg_queue[0].path, source))) {
+  if (batch) {
+    if (g_storage_job.pkg_queue_count || g_storage_job.pkg_queue_running) {
+      pthread_mutex_unlock(&g_storage_job.mutex);
+      send_operation_error_response(connection, EBUSY, "storage_busy"); return;
+    }
+    memcpy(g_storage_job.pkg_queue, batch->entries, batch->count * sizeof(batch->entries[0]));
+    g_storage_job.pkg_queue_count = batch->count;
+  } else if (from_queue && (!g_storage_job.pkg_queue_count || strcmp(g_storage_job.pkg_queue[0].path, source))) {
     pthread_mutex_unlock(&g_storage_job.mutex);
     send_operation_error_response(connection, EBUSY, "storage_busy"); return;
   }
@@ -5738,6 +5826,27 @@ static void handle_package_queue(struct MHD_Connection *connection, struct json_
     send_error_response(connection, 400, EINVAL, "only_if_idle must be a boolean"); return;
   }
   const char *path = package_string(request, "path");
+  if (!strcmp(action, "start_folder")) {
+    char folder[MAX_PATH];
+    int status = resolve_package_path(path, folder, true);
+    if (status) {
+      send_error_response(connection, operation_http_status(status), status, strerror(status)); return;
+    }
+    package_batch_t *batch = calloc(1, sizeof(*batch));
+    if (!batch) { send_out_of_memory_response(connection); return; }
+    status = collect_folder_packages(folder, batch);
+    if (!status) {
+      handle_package_install(connection, request, false, true, batch);
+    } else {
+      const char *reason = status == ENOSPC ? "pkg_queue_full" : status == ENOENT ? "pkg_base_missing" :
+          status == EALREADY ? "pkg_already_installed" : status == EEXIST ? "pkg_multiple_bases" :
+          status == EINVAL ? "pkg_invalid" : NULL;
+      if (reason) send_operation_error_response(connection, status, reason);
+      else send_error_response(connection, operation_http_status(status), status, strerror(status));
+    }
+    free(batch);
+    return;
+  }
   sm_pkg_info_t info = {0};
   bool installed = false;
   if (!strcmp(action, "add")) {
@@ -5766,7 +5875,7 @@ static void handle_package_queue(struct MHD_Connection *connection, struct json_
       if (start) json_object_put(start);
       send_out_of_memory_response(connection); return;
     }
-    handle_package_install(connection, start, false, true);
+    handle_package_install(connection, start, false, true, NULL);
     json_object_put(start);
     return;
   }

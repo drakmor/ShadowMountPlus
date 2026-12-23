@@ -51,3 +51,56 @@ controls.search.value = "GAME";
 assert.equal(ids(), "A");
 assert.equal(games.map(game => game.title_id).join(""), "ABC");
 console.log("Library sorting, filtering, translations and persistence passed");
+
+async function testFolderInstallation() {
+  assert(labels.every(locale => locale.packageInstallAll && locale.packageMultipleBases));
+  const controls = {};
+  const $ = id => controls[id] ??= { querySelectorAll: () => [] };
+  const path = "smb://nas/games";
+  const state = {
+    packages: { path, entries: [], truncated: true },
+    browserFiles: [], packageQueue: { entries: [] }
+  };
+  const calls = [];
+  let confirmed = false, polls = 0;
+  const ui = {
+    $, state, playStationBrowser: true, document: {}, t: key => key,
+    confirmAction: async message => {
+      assert(message.includes(path));
+      return confirmed;
+    },
+    api: async (route, payload) => {
+      calls.push([route, payload.action, payload.path]);
+      return { active: true };
+    },
+    renderStorageJob(job) { state.storageJob = job; },
+    scheduleStorageJobPoll() { ++polls; },
+    focusControl() {}, refreshPackageQueue() {}
+  };
+  vm.runInNewContext(section("function packageKind(", "function trashButton(") +
+    section("async function installFolderPackages(", "function packageSdkVersion("), ui);
+  const button = $("packageInstallAll");
+  ui.updatePackageActions();
+  assert(!button.disabled);
+  await ui.installFolderPackages();
+  assert.equal(calls.length, 0);
+  confirmed = true;
+  for (const queue of [state.browserFiles, state.packageQueue.entries]) {
+    queue.push({});
+    ui.updatePackageActions();
+    assert(button.disabled);
+    await ui.installFolderPackages();
+    queue.pop();
+  }
+  state.packages.truncated = false;
+  ui.updatePackageActions();
+  assert(button.disabled);
+  state.packages.entries.push({ kind: "patch", installable: true });
+  ui.updatePackageActions();
+  await ui.installFolderPackages();
+  assert.deepEqual(calls, [["/packages/queue", "start_folder", path]]);
+  assert(button.disabled && polls === 1);
+  console.log("Folder installation confirmation, queue guards and polling passed");
+}
+
+testFolderInstallation().catch(error => { console.error(error); process.exitCode = 1; });

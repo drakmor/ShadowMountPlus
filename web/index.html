@@ -954,6 +954,7 @@
             <button class="btn" id="packageHome" type="button" data-i18n="storage">Storage</button>
             <button class="btn" id="packageUp" type="button" disabled data-i18n="back">Back</button>
             <span class="package-path" id="packagePath"></span>
+            <button class="btn primary" id="packageInstallAll" type="button" disabled data-i18n="packageInstallAll">Install all PKGs</button>
             <button class="btn" id="packageRefresh" type="button" data-i18n="refresh">Refresh</button>
           </div>
           <div class="package-list" id="packageList" aria-live="polite"></div>
@@ -1407,6 +1408,8 @@
           perSecond: "/s",
           time: "Time",
           remainingTime: "Remaining",
+          packageInstallAll: "Install all PKGs",
+          packageMultipleBases: "Multiple base packages for the same game",
           librarySort: "Sort games",
           sortDefault: "Default",
           cancel: "Cancel",
@@ -1714,6 +1717,8 @@
           perSecond: "/с",
           time: "Время",
           remainingTime: "Осталось",
+          packageInstallAll: "Установить все PKG",
+          packageMultipleBases: "В папке несколько базовых PKG одной игры",
           librarySort: "Сортировка игр",
           sortDefault: "По умолчанию",
           cancel: "Отменить",
@@ -1929,7 +1934,7 @@
         if (values.length !== translationKeys.length) throw new Error(`Invalid translation catalog: ${locale}`);
         translations[locale] = Object.fromEntries(translationKeys.map((key, index) => [key, values[index]]));
       }
-      const extendedTranslationKeys = ["changeFakelibMode","consoleTools","consoleSections","consoleOverview","consoleSystem","consoleSources","consoleLogs","consoleOverviewHint","consoleSystemHint","consoleNotifications","consoleNetwork","consoleCooling","consoleLibraryHint","consoleMounting","consoleMaintenance","consoleSourcesHint","consoleIndividualGames","consoleLogsHint","consoleKernelHint","consoleRecordLog","consoleSaveHint","back","navigate","controllerHint","confirmation","continueAction","chooseUnpackDestination","deleteAfterUnpack","selectAction","saveDataSize","downloadSize","saveDataSizeHint","detailSizes","sourceSize","patchSize","dlcSize","systemSize","sourceSizeHint","patchSizeHint","dlcSizeHint","systemSizeHint","copyToClipboard","logCopied","clipboardUnavailable","remountConfirm","chooseCopyDestination","noOtherDestinations","chooseMoveDestination","destinationDescription","customDestination","useDestination","totalSize","packagesTab","packagesHint","packageDevices","packageRemote","packageRemoteHint","packageChooseFile","packageStream","packageEmpty","packageInvalid","packageInstall","packageConfirm","packageBase","packageTruncated","operationInstall","jobInstalling","packageStreamLost","packageInstallError","packageBaseMissing","packageInstalled","packageUpdate","packageNoBase","packageEnqueue","packageQueued","packageQueue","packageQueueStart","packageQueueClear","packageQueueFull","packageReplace","browse","installBackport","replaceBackport","backport","unknownGame","deleteBackport","deleteBackportConfirm","baseVersionBeforePatch","noDlc","deletePatch","deleteDlc","deletePatchConfirm","deleteDlcConfirm","patchBadge","smbConnections","smbDescription","smbName","smbPath","smbUsername","smbPassword","smbActive","smbClearPassword","smbPasswordHint","smbSave","smbCheck","smbNew","smbEdit","smbRemove","smbRemoveConfirm","smbChecked","smbSavedOk","sourceDeleteConfirm","sourceDeleteBlocked","newFolder","folderName","createFolder","folderCreated","invalidFolderName","smbInvalid","smbEnabled","smbDisabled","smbEmpty","ejectStorage","ejectStorageConfirm","ejectedStorage","usbDiskBusy","usbEjectUnconfirmed","usbEjectFailed","usbMountChanged","usbMountBusy","usbPartitionBusy","usbImageBusy","smbGuestAccess","smbReadOnly","remainingTime","librarySort","sortDefault"];
+      const extendedTranslationKeys = ["changeFakelibMode","consoleTools","consoleSections","consoleOverview","consoleSystem","consoleSources","consoleLogs","consoleOverviewHint","consoleSystemHint","consoleNotifications","consoleNetwork","consoleCooling","consoleLibraryHint","consoleMounting","consoleMaintenance","consoleSourcesHint","consoleIndividualGames","consoleLogsHint","consoleKernelHint","consoleRecordLog","consoleSaveHint","back","navigate","controllerHint","confirmation","continueAction","chooseUnpackDestination","deleteAfterUnpack","selectAction","saveDataSize","downloadSize","saveDataSizeHint","detailSizes","sourceSize","patchSize","dlcSize","systemSize","sourceSizeHint","patchSizeHint","dlcSizeHint","systemSizeHint","copyToClipboard","logCopied","clipboardUnavailable","remountConfirm","chooseCopyDestination","noOtherDestinations","chooseMoveDestination","destinationDescription","customDestination","useDestination","totalSize","packagesTab","packagesHint","packageDevices","packageRemote","packageRemoteHint","packageChooseFile","packageStream","packageEmpty","packageInvalid","packageInstall","packageConfirm","packageBase","packageTruncated","operationInstall","jobInstalling","packageStreamLost","packageInstallError","packageBaseMissing","packageInstalled","packageUpdate","packageNoBase","packageEnqueue","packageQueued","packageQueue","packageQueueStart","packageQueueClear","packageQueueFull","packageReplace","browse","installBackport","replaceBackport","backport","unknownGame","deleteBackport","deleteBackportConfirm","baseVersionBeforePatch","noDlc","deletePatch","deleteDlc","deletePatchConfirm","deleteDlcConfirm","patchBadge","smbConnections","smbDescription","smbName","smbPath","smbUsername","smbPassword","smbActive","smbClearPassword","smbPasswordHint","smbSave","smbCheck","smbNew","smbEdit","smbRemove","smbRemoveConfirm","smbChecked","smbSavedOk","sourceDeleteConfirm","sourceDeleteBlocked","newFolder","folderName","createFolder","folderCreated","invalidFolderName","smbInvalid","smbEnabled","smbDisabled","smbEmpty","ejectStorage","ejectStorageConfirm","ejectedStorage","usbDiskBusy","usbEjectUnconfirmed","usbEjectFailed","usbMountChanged","usbMountBusy","usbPartitionBusy","usbImageBusy","smbGuestAccess","smbReadOnly","remainingTime","librarySort","sortDefault","packageInstallAll","packageMultipleBases"];
       const extendedTranslationCatalogs = {
         "ja-JP": [
           "選択してモードを切り替え", "本体", "本体の設定項目", "概要",
@@ -1973,7 +1978,8 @@
           "ゲストアクセス",
           "読み取り専用",
           "残り時間",
-          "ゲームの並び順", "標準"
+          "ゲームの並び順", "標準",
+          "すべてのPKGをインストール", "同じゲームの本編が複数あります"
         ],
         "fr-FR": [
           "Sélectionner pour changer de mode", "Console", "Rubriques de la console", "Vue d’ensemble",
@@ -2017,7 +2023,8 @@
           "Accès invité",
           "Lecture seule",
           "Temps restant",
-          "Trier les jeux", "Par défaut"
+          "Trier les jeux", "Par défaut",
+          "Installer tous les PKG", "Plusieurs paquets de base pour le même jeu"
         ],
         "es-ES": [
           "Selecciona para cambiar de modo", "Consola", "Secciones de la consola", "Resumen",
@@ -2061,7 +2068,8 @@
           "Acceso de invitado",
           "Solo lectura",
           "Tiempo restante",
-          "Ordenar juegos", "Predeterminado"
+          "Ordenar juegos", "Predeterminado",
+          "Instalar todos los PKG", "Varias bases para el mismo juego"
         ],
         "de-DE": [
           "Auswählen, um den Modus zu wechseln", "Konsole", "Konsolenbereiche", "Übersicht",
@@ -2105,7 +2113,8 @@
           "Gastzugriff",
           "Nur lesen",
           "Verbleibend",
-          "Spiele sortieren", "Standard"
+          "Spiele sortieren", "Standard",
+          "Alle PKGs installieren", "Mehrere Basispakete für dasselbe Spiel"
         ],
         "it-IT": [
           "Seleziona per cambiare modalità", "Console", "Sezioni della console", "Panoramica",
@@ -2149,7 +2158,8 @@
           "Accesso ospite",
           "Sola lettura",
           "Tempo rimanente",
-          "Ordina giochi", "Predefinito"
+          "Ordina giochi", "Predefinito",
+          "Installa tutti i PKG", "Più pacchetti base per lo stesso gioco"
         ],
         "nl-NL": [
           "Selecteer om van modus te wisselen", "Console", "Consoleonderdelen", "Overzicht",
@@ -2193,7 +2203,8 @@
           "Gasttoegang",
           "Alleen-lezen",
           "Resterend",
-          "Spellen sorteren", "Standaard"
+          "Spellen sorteren", "Standaard",
+          "Alle PKG’s installeren", "Meerdere basispakketten voor hetzelfde spel"
         ],
         "pt-PT": [
           "Selecionar para mudar de modo", "Consola", "Secções da consola", "Visão geral",
@@ -2237,7 +2248,8 @@
           "Acesso de convidado",
           "Só de leitura",
           "Tempo restante",
-          "Ordenar jogos", "Predefinição"
+          "Ordenar jogos", "Predefinição",
+          "Instalar todos os PKG", "Vários pacotes base para o mesmo jogo"
         ],
         "ko-KR": [
           "선택하여 모드 전환", "콘솔", "콘솔 메뉴", "개요",
@@ -2281,7 +2293,8 @@
           "게스트 액세스",
           "읽기 전용",
           "남은 시간",
-          "게임 정렬", "기본값"
+          "게임 정렬", "기본값",
+          "모든 PKG 설치", "같은 게임의 기본 패키지가 여러 개 있습니다"
         ],
         "zh-TW": [
           "選取以切換模式", "主機", "主機選單", "概覽",
@@ -2325,7 +2338,8 @@
           "訪客存取",
           "唯讀",
           "剩餘時間",
-          "遊戲排序", "預設"
+          "遊戲排序", "預設",
+          "安裝所有 PKG", "同一遊戲有多個本體套件"
         ],
         "zh-CN": [
           "选择以切换模式", "主机", "主机菜单", "概览",
@@ -2369,7 +2383,8 @@
           "访客访问",
           "只读",
           "剩余时间",
-          "游戏排序", "默认"
+          "游戏排序", "默认",
+          "安装所有 PKG", "同一游戏有多个本体包"
         ],
         "fi-FI": [
           "Vaihda tilaa valitsemalla", "Konsoli", "Konsolin osiot", "Yleiskatsaus",
@@ -2413,7 +2428,8 @@
           "Vieraskäyttö",
           "Vain luku",
           "Aikaa jäljellä",
-          "Lajittele pelit", "Oletus"
+          "Lajittele pelit", "Oletus",
+          "Asenna kaikki PKG:t", "Samalle pelille on useita peruspaketteja"
         ],
         "sv-SE": [
           "Välj för att byta läge", "Konsol", "Konsolavsnitt", "Översikt",
@@ -2457,7 +2473,8 @@
           "Gäståtkomst",
           "Skrivskyddad",
           "Tid kvar",
-          "Sortera spel", "Standard"
+          "Sortera spel", "Standard",
+          "Installera alla PKG", "Flera grundpaket för samma spel"
         ],
         "da-DK": [
           "Vælg for at skifte tilstand", "Konsol", "Konsolafsnit", "Oversigt",
@@ -2501,7 +2518,8 @@
           "Gæsteadgang",
           "Skrivebeskyttet",
           "Tid tilbage",
-          "Sortér spil", "Standard"
+          "Sortér spil", "Standard",
+          "Installér alle PKG", "Flere grundpakker til samme spil"
         ],
         "no-NO": [
           "Velg for å bytte modus", "Konsoll", "Konsollseksjoner", "Oversikt",
@@ -2545,7 +2563,8 @@
           "Gjestetilgang",
           "Skrivebeskyttet",
           "Tid igjen",
-          "Sorter spill", "Standard"
+          "Sorter spill", "Standard",
+          "Installer alle PKG", "Flere grunnpakker for samme spill"
         ],
         "pl-PL": [
           "Wybierz, aby zmienić tryb", "Konsola", "Sekcje konsoli", "Przegląd",
@@ -2589,7 +2608,8 @@
           "Dostęp gościa",
           "Tylko do odczytu",
           "Pozostało",
-          "Sortuj gry", "Domyślnie"
+          "Sortuj gry", "Domyślnie",
+          "Zainstaluj wszystkie PKG", "Kilka pakietów podstawowych tej samej gry"
         ],
         "pt-BR": [
           "Selecione para alternar o modo", "Console", "Seções do console", "Visão geral",
@@ -2633,7 +2653,8 @@
           "Acesso de convidado",
           "Somente leitura",
           "Tempo restante",
-          "Ordenar jogos", "Padrão"
+          "Ordenar jogos", "Padrão",
+          "Instalar todos os PKGs", "Vários pacotes base para o mesmo jogo"
         ],
         "tr-TR": [
           "Mod değiştirmek için seçin", "Konsol", "Konsol bölümleri", "Genel bakış",
@@ -2677,7 +2698,8 @@
           "Misafir erişimi",
           "Salt okunur",
           "Kalan süre",
-          "Oyunları sırala", "Varsayılan"
+          "Oyunları sırala", "Varsayılan",
+          "Tüm PKG’leri yükle", "Aynı oyun için birden çok temel paket var"
         ],
         "ar-SA": [
           "اختر لتغيير الوضع", "الجهاز", "أقسام الجهاز", "نظرة عامة",
@@ -2721,7 +2743,8 @@
           "وصول الضيف",
           "للقراءة فقط",
           "الوقت المتبقي",
-          "ترتيب الألعاب", "افتراضي"
+          "ترتيب الألعاب", "افتراضي",
+          "تثبيت جميع حزم PKG", "عدة حزم أساسية للعبة نفسها"
         ],
         "cs-CZ": [
           "Vyberte pro změnu režimu", "Konzole", "Sekce konzole", "Přehled",
@@ -2765,7 +2788,8 @@
           "Přístup hosta",
           "Pouze pro čtení",
           "Zbývá",
-          "Řazení her", "Výchozí"
+          "Řazení her", "Výchozí",
+          "Nainstalovat všechna PKG", "Více základních balíčků pro stejnou hru"
         ],
         "hu-HU": [
           "Válaszd ki a mód váltásához", "Konzol", "Konzol szakaszai", "Áttekintés",
@@ -2809,7 +2833,8 @@
           "Vendéghozzáférés",
           "Csak olvasható",
           "Hátralévő idő",
-          "Játékok rendezése", "Alapértelmezett"
+          "Játékok rendezése", "Alapértelmezett",
+          "Összes PKG telepítése", "Több alapcsomag ugyanahhoz a játékhoz"
         ],
         "el-GR": [
           "Επιλέξτε για αλλαγή λειτουργίας", "Κονσόλα", "Ενότητες κονσόλας", "Επισκόπηση",
@@ -2853,7 +2878,8 @@
           "Πρόσβαση επισκέπτη",
           "Μόνο για ανάγνωση",
           "Χρόνος που απομένει",
-          "Ταξινόμηση παιχνιδιών", "Προεπιλογή"
+          "Ταξινόμηση παιχνιδιών", "Προεπιλογή",
+          "Εγκατάσταση όλων των PKG", "Πολλά βασικά πακέτα για το ίδιο παιχνίδι"
         ],
         "ro-RO": [
           "Selectează pentru a schimba modul", "Consolă", "Secțiunile consolei", "Prezentare generală",
@@ -2897,7 +2923,8 @@
           "Acces pentru oaspeți",
           "Doar citire",
           "Timp rămas",
-          "Sortare jocuri", "Implicit"
+          "Sortare jocuri", "Implicit",
+          "Instalează toate PKG-urile", "Mai multe pachete de bază pentru același joc"
         ],
         "th-TH": [
           "เลือกเพื่อเปลี่ยนโหมด", "คอนโซล", "ส่วนต่าง ๆ ของคอนโซล", "ภาพรวม",
@@ -2941,7 +2968,8 @@
           "การเข้าถึงแบบผู้เยี่ยมชม",
           "อ่านอย่างเดียว",
           "เวลาที่เหลือ",
-          "เรียงเกม", "ค่าเริ่มต้น"
+          "เรียงเกม", "ค่าเริ่มต้น",
+          "ติดตั้ง PKG ทั้งหมด", "มีแพ็กเกจหลักหลายชุดสำหรับเกมเดียวกัน"
         ],
         "vi-VN": [
           "Chọn để chuyển chế độ", "Máy chơi game", "Các mục của máy chơi game", "Tổng quan",
@@ -2985,7 +3013,8 @@
           "Truy cập khách",
           "Chỉ đọc",
           "Thời gian còn lại",
-          "Sắp xếp trò chơi", "Mặc định"
+          "Sắp xếp trò chơi", "Mặc định",
+          "Cài tất cả PKG", "Có nhiều gói gốc cho cùng một trò chơi"
         ],
         "id-ID": [
           "Pilih untuk mengganti mode", "Konsol", "Bagian konsol", "Ringkasan",
@@ -3029,7 +3058,8 @@
           "Akses tamu",
           "Hanya baca",
           "Waktu tersisa",
-          "Urutkan game", "Bawaan"
+          "Urutkan game", "Bawaan",
+          "Instal semua PKG", "Ada beberapa paket dasar untuk game yang sama"
         ],
         "uk-UA": [
           "Натисніть, щоб змінити режим", "Приставка", "Розділи приставки", "Огляд",
@@ -3073,7 +3103,8 @@
           "Гостьовий доступ",
           "Лише читання",
           "Залишилося",
-          "Сортування ігор", "Типово"
+          "Сортування ігор", "Типово",
+          "Встановити всі PKG", "Кілька базових пакетів однієї гри"
         ],
       };
       for (const [locale, values] of Object.entries(extendedTranslationCatalogs)) {
@@ -3233,7 +3264,7 @@
         storage_busy: "busyStorage",
         storage_unavailable: "busyStorageUnavailable",
         pkg_invalid: "packageInvalid", pkg_base_missing: "packageBaseMissing", pkg_already_installed: "packageInstalled", pkg_queued: "packageQueued", pkg_queue_full: "packageQueueFull",
-        pkg_stream_lost: "packageStreamLost", pkg_source_changed: "sourceUnavailable"
+        pkg_multiple_bases: "packageMultipleBases", pkg_stream_lost: "packageStreamLost", pkg_source_changed: "sourceUnavailable"
       };
 
       function operationErrorMessage(reason, fallback, details = {}) {
@@ -5040,6 +5071,12 @@
         const browser = state.browserFiles.length > 0;
         const count = browser ? state.browserFiles.length : queue.length;
         const running = browser ? state.browserBatchRunning : state.packageQueue?.queue_running;
+        const installAll = $("packageInstallAll");
+        installAll.hidden = !state.packages?.path;
+        installAll.disabled = installAll.hidden || count > 0 || running || state.browserBatchRunning ||
+          state.packageQueueLoading || Boolean(state.storageJob?.active) ||
+          !(state.packages.offset || state.packages.truncated || entries.some(entry =>
+            entry.installable && entry.kind && !entry.directory && !(entry.kind === "base" && entry.base_installed)));
         $("packageQueueStart").disabled = !count || running || state.browserBatchRunning || Boolean(state.storageJob?.active) || state.packageQueueLoading;
         $("packageQueueClear").disabled = count <= (running ? 1 : 0) || state.packageQueueLoading ||
           (state.browserBatchRunning && !state.browserStream);
@@ -5124,14 +5161,24 @@
         finally { state.packageQueueLoading = false; updatePackageActions(); }
       }
 
+      async function installFolderPackages() {
+        const path = state.packages?.path;
+        if (!path || $("packageInstallAll").disabled) return;
+        const order = ["base", "patch", "dlc"].map(packageKind).join(" → ");
+        if (!await confirmAction(t("packageInstallAll") + "?\n\n" + path + "\n" + order)) return;
+        if (state.packages?.path === path && !$("packageInstallAll").disabled)
+          await changePackageQueue("start_folder", path);
+      }
+
       async function changePackageQueue(action, path) {
+        const starting = action === "start" || action === "start_folder";
         if (state.packageQueueLoading || state.browserBatchRunning) return;
         const trigger = document.activeElement;
         state.packageQueueLoading = true;
         updatePackageActions();
         try {
           const data = await api("/packages/queue", { action, ...(path ? { path } : {}) });
-          if (action === "start") { renderStorageJob(data); scheduleStorageJobPoll(); focusControl($("cancelTransfer")); }
+          if (starting) { renderStorageJob(data); scheduleStorageJobPoll(); focusControl($("cancelTransfer")); }
           else {
             state.packageQueue = data;
             if (action === "add" && state.browserFiles.length) clearBrowserPackages();
@@ -5141,7 +5188,7 @@
         finally {
           state.packageQueueLoading = false;
           updatePackageActions();
-          if (action === "start") refreshPackageQueue();
+          if (starting) refreshPackageQueue();
           else if (navigation.view === "packages" && !activeDialog() && trigger && (!trigger.isConnected || trigger.disabled)) {
             const next = action === "remove" ? $("packageQueueList").querySelector("button:not(:disabled)")
               : $("packageList").querySelector(".package-enqueue:not(:disabled)");
@@ -5976,6 +6023,7 @@
       $("packageHome").addEventListener("click", () => refreshPackages("", true));
       $("packageUp").addEventListener("click", () => refreshPackages(state.packages?.parent || "", true));
       $("packageRefresh").addEventListener("click", () => { refreshPackages(); refreshStorage(); });
+      $("packageInstallAll").addEventListener("click", installFolderPackages);
       $("packageQueueStart").addEventListener("click", () => state.browserFiles.length ? streamPackage() : changePackageQueue("start"));
       $("packageQueueClear").addEventListener("click", () => state.browserFiles.length ? clearBrowserPackages() : changePackageQueue("clear"));
       $("packageChoose").disabled = playStationBrowser;

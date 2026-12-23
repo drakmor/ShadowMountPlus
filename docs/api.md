@@ -566,8 +566,9 @@ Cancellation is
 available during preparation/measurement; recursive deletion is irreversible
 once it starts.
 
-`POST /api/v1/packages/queue` accepts `action` (`status`, `add`, `remove`, `clear`
-or `start`), and `path` for add/remove. The payload owns up to 32 remaining local
+`POST /api/v1/packages/queue` accepts `action` (`status`, `add`, `remove`, `clear`,
+`start` or `start_folder`), and `path` for add/remove/start_folder.
+The payload owns up to 32 remaining local or SMB
 packages. A queued or currently installing base permits enqueueing its patches
 and DLC, which still require an installed base when their turn begins. Duplicate
 packages and bases already installed as PKGs cannot be queued. Removing a queued base
@@ -580,7 +581,17 @@ files are deleted or retried automatically.
 For source switching, `clear` also accepts `only_if_idle=true`: a busy or stopping
 storage worker returns `storage_busy` without changing any queue entries. The
 default is false, preserving the normal clear-waiting-items behavior.
-Starting returns HTTP 202 with StorageJobResponse; other actions return HTTP 200
+
+`{"action":"start_folder","path":"/mnt/usb0/games"}` starts a batch from
+the entire directory, independent of browser pagination. The queue must be
+empty and the storage worker idle. Subfolders, hidden files, invalid packages,
+duplicate packages and bases already present are skipped. The server validates
+the batch before starting. More than 32 entries, multiple distinct bases for
+one title (`pkg_multiple_bases`), or a patch or DLC without an installed or
+included base prevent the entire batch from starting. The worker installs
+bases first, then patches, then DLC. Each source file stays in place.
+
+`start` and `start_folder` return HTTP 202 with StorageJobResponse. Other actions return HTTP 200
 with `queue_running`, `queue_completed`, `queue_total` and remaining `entries`
 (including the current entry while the batch is running).
 Entries include `size_bytes`, `has_icon` and `icon_revision` for queue cards;
