@@ -363,6 +363,12 @@ static bool parse_param_json(const uint8_t *data, size_t size,
             json_object_is_type(root, json_type_object);
   if (ok) {
     struct json_object *value = NULL;
+    if (json_object_object_get_ex(root, "applicationCategoryType", &value) &&
+        json_object_is_type(value, json_type_int)) {
+      int64_t category = json_object_get_int64(value);
+      if (category >= 0 && category <= UINT32_MAX)
+        candidate->application_category = (uint32_t)category;
+    }
     if (json_object_object_get_ex(root, "sdkVersion", &value) &&
         json_object_is_type(value, json_type_string))
       candidate->sdk_version = parse_json_sdk(json_object_get_string(value));

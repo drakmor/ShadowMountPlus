@@ -15,6 +15,7 @@ typedef struct {
   uint64_t icon_offset;
   uint32_t icon_size;
   uint32_t sdk_version; // Packed param.json/param.sfo SDK version; zero when unavailable.
+  uint32_t application_category;
   time_t source_mtime;
   uint32_t source_mtime_ns, source_ctime_ns;
   uint32_t outer_content_type, outer_content_flags, content_type, content_flags;

@@ -1,5 +1,6 @@
 #include "host_platform.h"
 #include "sm_limits.h"
+#include "sm_pkg.h"
 #include "launch_types.inc"
 
 #define TITLE_A "PPSA03527"
@@ -8,6 +9,7 @@
 
 static unsigned wakes, unmounts;
 static bool fail_unmount, sleeping;
+static bool companion_enabled;
 
 static void sm_scanner_wake(void) { ++wakes; }
 static void log_debug(const char *format, ...) { (void)format; }
@@ -22,7 +24,14 @@ static bool is_supported_game_title_id(const char *title) {
   return title && strncmp(title, "PPSA", 4) == 0;
 }
 static bool read_mount_link(const char *title, char *path, size_t size) {
-  (void)title; strlcpy(path, "/data/game", size); return true;
+  strlcpy(path, !strcmp(title, TITLE_B) ? "/data/app" : "/data/game", size);
+  return true;
+}
+bool sm_pkg_read_directory_metadata(const char *path, sm_pkg_info_t *info) {
+  if (!companion_enabled || strcmp(path, "/data/app")) return false;
+  info->application_category = 65536;
+  strlcpy(info->title_id, TITLE_B, sizeof(info->title_id));
+  return true;
 }
 static bool is_under_image_mount_base(const char *path) {
   (void)path; return false;
@@ -47,8 +56,9 @@ static bool unmount_title_runtime_layers_quiet(const char *title) {
 }
 static bool release_backing_image(const char *title) { (void)title; return true; }
 static bool sm_shellcore_title_is_protected(const char *title) {
-  const shellcore_mount_owner_t *owners[] = {&g_service.prepared, &g_service.outgoing};
-  for (size_t i = 0; i < 2; ++i)
+  const shellcore_mount_owner_t *owners[] = {
+      &g_service.prepared, &g_service.outgoing, &g_service.companion};
+  for (size_t i = 0; i < 3; ++i)
     if (!strcmp(owners[i]->title_id, title) && owners[i]->pid > 0 &&
         !owners[i]->game_exited)
       return true;
@@ -62,6 +72,8 @@ static void sm_pkg_backport_on_launch_failed(const char *title) { (void)title; }
 static void reset_state(void) {
   clear_mount_owner(&g_service.prepared);
   clear_mount_owner(&g_service.outgoing);
+  clear_mount_owner(&g_service.companion);
+  companion_enabled = false;
   g_service.prepare_in_progress = g_service.launch_pending = false;
   g_service.external_mutation_in_progress = false;
   g_service.pending_launch_title_id[0] = g_service.releasing_title_id[0] = '\0';
@@ -150,6 +162,26 @@ int main(void) {
   assert(claim_prepared_title(TITLE_A, true, &claimed) == EBUSY);
   assert(!claimed && !g_service.prepared.title_id[0]);
   assert(g_service.outgoing.pid == 173 && g_service.outgoing.game_exited);
-  puts("Launch ownership: abandoned switch recovery, retry identity, fallback, live owner and mutation guards passed");
+  for (int first = 0; first < 2; ++first) {
+    reset_state();
+    companion_enabled = true;
+    if (first) start_title(TITLE_B, 0x19, 127);
+    start_title(TITLE_A, 0x18, 128);
+    if (!first) start_title(TITLE_B, 0x19, 127);
+    assert(g_service.companion.pid == 127 && g_service.prepared.pid == 128);
+    assert(handle_launch_request(TITLE_B) == 0 && !launch_preparation_pending_locked());
+    assert(handle_launch_request(TITLE_C) == 0);
+    assert(g_service.outgoing.pid == 128 && g_service.companion.pid == 127);
+    assert(!sm_shellcore_release_title_runtime(TITLE_B));
+    assert(sm_shellcore_service_note_game_exit(128, 100000000, NULL));
+    exited = g_service.outgoing;
+    assert(release_title_runtime_expected(TITLE_A, false, &exited));
+    assert(sm_shellcore_service_bind_prepared_app(TITLE_C, 0x20, 129));
+    assert(sm_shellcore_service_note_game_exit(127, 110000000, NULL));
+    exited = g_service.companion;
+    assert(release_title_runtime_expected(TITLE_B, false, &exited));
+    assert(!g_service.companion.pid && g_service.prepared.pid == 129);
+  }
+  puts("Launch ownership: switch recovery, live owners and companion apps passed");
   return 0;
 }

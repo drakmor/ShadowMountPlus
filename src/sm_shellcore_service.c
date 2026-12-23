@@ -14,6 +14,7 @@
 #include "sm_limits.h"
 #include "sm_log.h"
 #include "sm_path_utils.h"
+#include "sm_pkg.h"
 #include "sm_pkg_backport.h"
 #include "sm_runtime.h"
 #include "sm_scan.h"
@@ -56,6 +57,8 @@ typedef struct {
   // The incoming title is mounted before launchApp closes the outgoing game.
   shellcore_mount_owner_t prepared;
   shellcore_mount_owner_t outgoing;
+  // Category 65536 apps can stay alive across multiple game switches.
+  shellcore_mount_owner_t companion;
   bool prepare_in_progress;
   bool launch_pending;
   char pending_launch_title_id[MAX_TITLE_ID];
@@ -89,6 +92,8 @@ static shellcore_mount_owner_t *find_mount_owner_locked(const char *title_id) {
     return &g_service.prepared;
   if (mount_owner_matches(&g_service.outgoing, title_id))
     return &g_service.outgoing;
+  if (mount_owner_matches(&g_service.companion, title_id))
+    return &g_service.companion;
   return NULL;
 }
 
@@ -117,7 +122,17 @@ static int claim_prepared_title(const char *title_id, bool launch_request,
     pthread_mutex_unlock(&g_service.mutex);
     return EBUSY;
   }
-  if (g_service.prepared.title_id[0] == '\0') {
+  if (mount_owner_matches(&g_service.companion, title_id)) {
+    if (!launch_request || g_service.companion.game_exited) {
+      pthread_mutex_unlock(&g_service.mutex);
+      return EBUSY;
+    }
+    // Resuming an already running app need not emit a new process event.
+    if (strcmp(g_service.pending_launch_title_id, title_id) == 0) {
+      g_service.pending_launch_title_id[0] = '\0';
+      g_service.pending_sandbox_ready_handled = false;
+    }
+  } else if (g_service.prepared.title_id[0] == '\0') {
     if (mount_owner_matches(&g_service.outgoing, title_id)) {
       if (g_service.outgoing.game_exited) {
         pthread_mutex_unlock(&g_service.mutex);
@@ -230,7 +245,8 @@ static int begin_runtime_release(const char *title_id, bool public_request,
   shellcore_mount_owner_t *owner = find_mount_owner_locked(title_id);
   bool prepared = owner == &g_service.prepared;
   bool has_owner = g_service.prepared.title_id[0] != '\0' ||
-                   g_service.outgoing.title_id[0] != '\0';
+                   g_service.outgoing.title_id[0] != '\0' ||
+                   g_service.companion.title_id[0] != '\0';
   // A worker must be able to clean its unowned temporary runtime even if the
   // live game exited meanwhile and its old owner is still awaiting cleanup.
   bool external_cleanup = !expected && g_service.external_mutation_in_progress;
@@ -660,28 +676,6 @@ int sm_shellcore_unmount_title_runtime(const char *title_id) {
   return status;
 }
 
-static size_t read_other_owned_image_chain(
-    const char *releasing_title_id,
-    char image_chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH]) {
-  char other_title_id[MAX_TITLE_ID] = {0};
-  pthread_mutex_lock(&g_service.mutex);
-  if (g_service.prepared.title_id[0] != '\0' &&
-      strcmp(g_service.prepared.title_id, releasing_title_id) != 0)
-    (void)strlcpy(other_title_id, g_service.prepared.title_id, MAX_TITLE_ID);
-  else if (g_service.outgoing.title_id[0] != '\0' &&
-           strcmp(g_service.outgoing.title_id, releasing_title_id) != 0)
-    (void)strlcpy(other_title_id, g_service.outgoing.title_id, MAX_TITLE_ID);
-  pthread_mutex_unlock(&g_service.mutex);
-
-  if (other_title_id[0] == '\0')
-    return 0;
-
-  size_t image_count = 0;
-  if (!read_mount_image_chain(other_title_id, image_chain, &image_count))
-    return 0;
-  return image_count;
-}
-
 static bool image_chain_contains(
     const char image_chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH],
     size_t image_count, const char *image_path) {
@@ -698,12 +692,28 @@ static bool release_backing_image(const char *title_id) {
   if (!read_mount_image_chain(title_id, image_chain, &image_count))
     return true;
 
-  char retained_chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
-  size_t retained_count =
-      read_other_owned_image_chain(title_id, retained_chain);
+  // Snapshot all other owners before reading links outside the service lock.
+  const shellcore_mount_owner_t *owners[] = {
+      &g_service.prepared, &g_service.outgoing, &g_service.companion};
+  char others[sizeof(owners) / sizeof(owners[0])][MAX_TITLE_ID];
+  size_t count = 0;
+  pthread_mutex_lock(&g_service.mutex);
+  for (size_t i = 0; i < sizeof(owners) / sizeof(owners[0]); ++i)
+    if (owners[i]->title_id[0] && !mount_owner_matches(owners[i], title_id))
+      strlcpy(others[count++], owners[i]->title_id, MAX_TITLE_ID);
+  pthread_mutex_unlock(&g_service.mutex);
+
+  bool retained[MAX_IMAGE_CHAIN_DEPTH] = {false};
+  for (size_t i = 0; i < count; ++i) {
+    char chain[MAX_IMAGE_CHAIN_DEPTH][MAX_PATH];
+    size_t layers = 0;
+    if (!read_mount_image_chain(others[i], chain, &layers))
+      continue;
+    for (size_t j = 0; j < image_count; ++j)
+      retained[j] |= image_chain_contains(chain, layers, image_chain[j]);
+  }
   for (size_t layer = image_count; layer > 0; --layer) {
-    if (image_chain_contains(retained_chain, retained_count,
-                             image_chain[layer - 1u]))
+    if (retained[layer - 1u])
       continue;
     if (!release_runtime_image_mount(image_chain[layer - 1u]))
       return false;
@@ -783,6 +793,9 @@ bool sm_shellcore_service_bind_prepared_app(const char *title_id,
 
   char source_path[MAX_PATH];
   bool managed = read_mount_link(title_id, source_path, sizeof(source_path));
+  sm_pkg_info_t info;
+  bool companion = managed && sm_pkg_read_directory_metadata(source_path, &info) &&
+                   info.application_category == 65536u && !strcmp(info.title_id, title_id);
   pthread_mutex_lock(&g_service.mutex);
   shellcore_mount_owner_t *owner = find_mount_owner_locked(title_id);
   if (strcmp(g_service.releasing_title_id, title_id) == 0 ||
@@ -799,6 +812,12 @@ bool sm_shellcore_service_bind_prepared_app(const char *title_id,
     if (owner == &g_service.prepared) {
       g_service.prepare_in_progress = false;
       g_service.launch_pending = false;
+      if (companion && !g_service.companion.title_id[0]) {
+        g_service.companion = *owner;
+        // Opening an app over a game keeps the original game alive.
+        g_service.prepared = g_service.outgoing;
+        clear_mount_owner(&g_service.outgoing);
+      }
     }
   }
   if (strcmp(g_service.pending_launch_title_id, title_id) == 0) {
@@ -826,6 +845,8 @@ bool sm_shellcore_service_note_game_exit(pid_t pid, uint64_t exit_time_us,
     owner = &g_service.outgoing;
   else if (g_service.prepared.pid == pid)
     owner = &g_service.prepared;
+  else if (g_service.companion.pid == pid)
+    owner = &g_service.companion;
   if (owner && !owner->game_exited) {
     owner->game_exited = true;
     owner->exit_time_us = exit_time_us != 0 ? exit_time_us : monotonic_time_us();
@@ -878,8 +899,8 @@ uint64_t sm_shellcore_service_next_exit_cleanup_us(uint64_t now_us) {
   uint64_t next_us = 0;
   pthread_mutex_lock(&g_service.mutex);
   const shellcore_mount_owner_t *owners[] = {&g_service.prepared,
-                                            &g_service.outgoing};
-  for (size_t i = 0; i < 2; ++i) {
+                                            &g_service.outgoing, &g_service.companion};
+  for (size_t i = 0; i < sizeof(owners) / sizeof(owners[0]); ++i) {
     const shellcore_mount_owner_t *owner = owners[i];
     if (!owner->title_id[0] || !owner->game_exited)
       continue;
@@ -895,7 +916,7 @@ uint64_t sm_shellcore_service_next_exit_cleanup_us(uint64_t now_us) {
 }
 
 int sm_shellcore_service_release_exited_titles(void) {
-  shellcore_mount_owner_t exited[2] = {0};
+  shellcore_mount_owner_t exited[3] = {0};
   size_t exited_count = 0;
 
   pthread_mutex_lock(&g_service.mutex);
@@ -909,6 +930,8 @@ int sm_shellcore_service_release_exited_titles(void) {
         strcmp(exited[0].title_id, g_service.prepared.title_id) != 0)) {
     exited[exited_count++] = g_service.prepared;
   }
+  if (g_service.companion.title_id[0] && g_service.companion.game_exited)
+    exited[exited_count++] = g_service.companion;
   pthread_mutex_unlock(&g_service.mutex);
 
   bool waiting = false;
@@ -942,7 +965,7 @@ int sm_shellcore_service_release_exited_titles(void) {
 
   pthread_mutex_lock(&g_service.mutex);
   bool exit_pending = g_service.prepared.game_exited ||
-                      g_service.outgoing.game_exited;
+                      g_service.outgoing.game_exited || g_service.companion.game_exited;
   pthread_mutex_unlock(&g_service.mutex);
   if (exit_pending)
     return EAGAIN;
@@ -954,7 +977,8 @@ bool sm_shellcore_service_has_prepared_mount(void) {
   // Keep scanner cleanup blocked until the lifecycle watcher releases the
   // owned stack, including its bounded wait for lingering sandbox entries.
   bool prepared = g_service.prepared.title_id[0] != '\0' ||
-                  g_service.outgoing.title_id[0] != '\0';
+                  g_service.outgoing.title_id[0] != '\0' ||
+                  g_service.companion.title_id[0] != '\0';
   pthread_mutex_unlock(&g_service.mutex);
   return prepared;
 }
@@ -968,10 +992,12 @@ bool sm_shellcore_background_work_blocked(void) {
       launch_preparation_pending_locked() ||
       g_service.releasing_title_id[0] != '\0' ||
       g_service.outgoing.title_id[0] != '\0' ||
+      (g_service.companion.title_id[0] &&
+       (g_service.companion.game_exited || strcmp(g_service.companion.title_id, title_id))) ||
       (g_service.prepared.title_id[0] != '\0' &&
        (strcmp(g_service.prepared.title_id, title_id) != 0 ||
         g_service.prepared.pid <= 0 || g_service.prepared.game_exited));
-  bool managed = g_service.prepared.title_id[0] != '\0';
+  bool managed = g_service.prepared.title_id[0] || g_service.companion.title_id[0];
   pthread_mutex_unlock(&g_service.mutex);
   if (blocked || title_id[0] == '\0')
     return blocked;
@@ -986,7 +1012,7 @@ bool sm_shellcore_background_work_blocked(void) {
          (!read_mount_image_chain(title_id, chain, &count) || count == 0);
 }
 
-static size_t snapshot_protected_titles(char titles[3][MAX_TITLE_ID]) {
+static size_t snapshot_protected_titles(char titles[4][MAX_TITLE_ID]) {
   if (runtime_sleep_mode_active() || should_stop_requested())
     return 0;
   size_t count = 0;
@@ -1001,8 +1027,8 @@ static size_t snapshot_protected_titles(char titles[3][MAX_TITLE_ID]) {
     return 0;
   }
   const shellcore_mount_owner_t *owners[] = {&g_service.prepared,
-                                            &g_service.outgoing};
-  for (size_t i = 0; i < 2u; ++i) {
+                                            &g_service.outgoing, &g_service.companion};
+  for (size_t i = 0; i < sizeof(owners) / sizeof(owners[0]); ++i) {
     const shellcore_mount_owner_t *owner = owners[i];
     if (!owner->title_id[0] || owner->game_exited || owner->pid <= 0)
       continue;
@@ -1019,7 +1045,7 @@ static size_t snapshot_protected_titles(char titles[3][MAX_TITLE_ID]) {
 bool sm_shellcore_title_is_protected(const char *title_id) {
   if (!title_id || !title_id[0])
     return false;
-  char titles[3][MAX_TITLE_ID];
+  char titles[4][MAX_TITLE_ID];
   size_t count = snapshot_protected_titles(titles);
   for (size_t i = 0; i < count; ++i)
     if (strcmp(title_id, titles[i]) == 0)
@@ -1032,7 +1058,7 @@ bool sm_shellcore_source_is_protected(const char *path) {
     return false;
   if (sm_fakelib_source_is_in_use(path) || sm_pkg_backport_source_is_in_use(path))
     return true;
-  char titles[3][MAX_TITLE_ID];
+  char titles[4][MAX_TITLE_ID];
   size_t count = snapshot_protected_titles(titles);
   for (size_t i = 0; i < count; ++i) {
     char runtime_path[MAX_PATH];
@@ -1402,6 +1428,7 @@ bool sm_shellcore_service_start(void) {
   g_service.stop_requested = false;
   clear_mount_owner(&g_service.prepared);
   clear_mount_owner(&g_service.outgoing);
+  clear_mount_owner(&g_service.companion);
   g_service.prepare_in_progress = false;
   g_service.launch_pending = false;
   g_service.pending_launch_title_id[0] = '\0';
@@ -1446,6 +1473,7 @@ void sm_shellcore_service_stop(void) {
   g_service.client_fd = -1;
   clear_mount_owner(&g_service.prepared);
   clear_mount_owner(&g_service.outgoing);
+  clear_mount_owner(&g_service.companion);
   g_service.prepare_in_progress = false;
   g_service.launch_pending = false;
   g_service.pending_launch_title_id[0] = '\0';
