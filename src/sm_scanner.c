@@ -1374,7 +1374,7 @@ static void update_scan_work_blocked(bool blocked, bool *was_blocked,
 
 static bool should_abort_scan_cycle(void) {
   return should_stop_requested() || runtime_sleep_mode_active() ||
-         !sm_game_lifecycle_background_title(NULL);
+         sm_shellcore_scan_deferred(NULL) || !sm_game_lifecycle_background_title(NULL);
 }
 
 static bool run_full_scan_cycle_impl(bool startup_sync, const char *reason,
@@ -1440,7 +1440,7 @@ static bool run_full_scan_cycle_impl(bool startup_sync, const char *reason,
 static bool run_full_scan_cycle(bool startup_sync, const char *reason,
                                 bool *unstable_found_out) {
   pthread_mutex_lock(&g_scanner_cycle_mutex);
-  bool claimed = sm_shellcore_try_begin_external_mutation();
+  bool claimed = sm_shellcore_try_begin_scan();
   bool completed = true;
   if (!claimed || sm_shellcore_background_work_blocked()) {
     if (unstable_found_out)
@@ -1512,7 +1512,7 @@ static bool run_targeted_scan_cycle_impl(int scan_root_index,
 static bool run_targeted_scan_cycle(int scan_root_index,
                                     bool *unstable_found_out) {
   pthread_mutex_lock(&g_scanner_cycle_mutex);
-  bool claimed = sm_shellcore_try_begin_external_mutation();
+  bool claimed = sm_shellcore_try_begin_scan();
   bool completed = true;
   if (!claimed || sm_shellcore_background_work_blocked()) {
     if (unstable_found_out)
@@ -2212,7 +2212,8 @@ void sm_scanner_run_loop(void) {
       (void)sm_shellcore_hooks_refresh();
     }
 
-    bool game_mount_busy = sm_shellcore_background_work_blocked();
+    bool game_mount_busy = sm_shellcore_scan_deferred(NULL) ||
+                           sm_shellcore_background_work_blocked();
     update_scan_work_blocked(game_mount_busy, &scan_work_blocked,
                              monotonic_time_us(), &next_full_resync_us);
     char scan_reason[128];
@@ -2260,7 +2261,9 @@ void sm_scanner_run_loop(void) {
       request_scanner_shutdown("USB watcher refresh failed");
       return;
     }
-    game_mount_busy = sm_shellcore_background_work_blocked();
+    uint64_t scan_resume_us;
+    game_mount_busy = sm_shellcore_scan_deferred(&scan_resume_us) ||
+                      sm_shellcore_background_work_blocked();
     if (!storage_watch_active && game_mount_busy &&
         g_scanner_usb_mount_probe_due_us == 0) {
       g_scanner_usb_mount_probe_due_us =
@@ -2411,7 +2414,7 @@ void sm_scanner_run_loop(void) {
         game_mount_busy ? -1 : find_pending_cleanup_scan_root();
     if (cleanup_root_index >= 0) {
       pthread_mutex_lock(&g_scanner_cycle_mutex);
-      if (!sm_shellcore_try_begin_external_mutation()) {
+      if (!sm_shellcore_try_begin_scan()) {
         pthread_mutex_unlock(&g_scanner_cycle_mutex);
         continue;
       }
@@ -2496,6 +2499,8 @@ void sm_scanner_run_loop(void) {
     uint64_t deadline_us = compute_next_scan_deadline_us(
         now_us, next_full_resync_us, next_fakelib_cache_cleanup_us,
         !game_mount_busy);
+    if (scan_resume_us && (!deadline_us || scan_resume_us < deadline_us))
+      deadline_us = scan_resume_us;
     struct timespec timeout;
     const struct timespec *timeout_ptr =
         build_wait_timeout(&timeout, now_us, deadline_us);

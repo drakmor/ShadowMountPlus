@@ -15,7 +15,8 @@ static void sm_scanner_wake(void) { ++wakes; }
 static void log_debug(const char *format, ...) { (void)format; }
 static bool sm_game_lifecycle_has_active_game(void) { return false; }
 static bool runtime_sleep_mode_active(void) { return sleeping; }
-static uint64_t monotonic_time_us(void) { return 100000000; }
+static uint64_t now_us = 100000000;
+static uint64_t monotonic_time_us(void) { return now_us; }
 static bool shellcore_service_stopping(void) { return false; }
 static void runtime_mount_state_lock(void) {}
 static void runtime_mount_state_unlock(void) {}
@@ -76,6 +77,8 @@ static void reset_state(void) {
   companion_enabled = false;
   g_service.prepare_in_progress = g_service.launch_pending = false;
   g_service.external_mutation_in_progress = false;
+  g_service.scan_resume_us = 0;
+  g_service.scan_in_progress = g_service.scan_interrupted = false;
   g_service.pending_launch_title_id[0] = g_service.releasing_title_id[0] = '\0';
   fail_unmount = sleeping = false;
   wakes = unmounts = 0;
@@ -99,7 +102,42 @@ static void abandon_switch(void) {
   unmounts = 0;
 }
 
+static void *yield_scan(void *unused) {
+  (void)unused;
+  while (!sm_shellcore_scan_deferred(NULL))
+    usleep(1000);
+  sm_shellcore_end_external_mutation();
+  assert(!sm_shellcore_try_begin_scan());
+  return NULL;
+}
+
+static void test_scan_priority(void) {
+  reset_state();
+  start_title(TITLE_A, 1, 100);
+  uint64_t deadline;
+  assert(sm_shellcore_scan_deferred(&deadline) && deadline > now_us);
+  assert(!sm_shellcore_try_begin_scan());
+  assert(sm_shellcore_try_begin_external_mutation());
+  sm_shellcore_end_external_mutation();
+  assert(handle_launch_request(TITLE_B) == 0);
+
+  reset_state();
+  start_title(TITLE_A, 1, 100);
+  assert(sm_shellcore_scan_deferred(&deadline));
+  now_us = deadline;
+  assert(!sm_shellcore_scan_deferred(NULL));
+  assert(sm_shellcore_try_begin_scan());
+  pthread_t scanner;
+  assert(!pthread_create(&scanner, NULL, yield_scan, NULL));
+  assert(handle_launch_request(TITLE_B) == 0);
+  assert(!pthread_join(scanner, NULL));
+  assert(!g_service.scan_in_progress && !g_service.scan_interrupted);
+  assert(mount_owner_matches(&g_service.prepared, TITLE_B));
+  reset_state();
+}
+
 int main(void) {
+  test_scan_priority();
   abandon_switch();
   unsigned before = wakes;
   assert(handle_launch_request(TITLE_C) == 0);

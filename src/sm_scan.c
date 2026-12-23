@@ -857,7 +857,7 @@ static void collect_scan_candidates_from_manual_root(
 
 static sm_scan_tree_dir_visit_t collect_candidate_directory_visit(
     const char *dir_path, unsigned int depth_from_root, void *ctx_ptr) {
-  if (!sm_game_lifecycle_background_title(NULL))
+  if (sm_shellcore_scan_deferred(NULL) || !sm_game_lifecycle_background_title(NULL))
     return SM_SCAN_TREE_DIR_ABORT;
   if (depth_from_root == 0u)
     return SM_SCAN_TREE_DIR_DESCEND;
@@ -883,7 +883,7 @@ static bool collect_candidate_image_visit(const char *image_path,
                                           unsigned int depth_from_root,
                                           void *ctx_ptr) {
   (void)depth_from_root;
-  if (!sm_game_lifecycle_background_title(NULL))
+  if (sm_shellcore_scan_deferred(NULL) || !sm_game_lifecycle_background_title(NULL))
     return false;
 
   collect_candidates_walk_ctx_t *ctx = (collect_candidates_walk_ctx_t *)ctx_ptr;
@@ -1072,9 +1072,14 @@ typedef struct {
   int path_count;
 } manual_scan_ctx_t;
 
+static bool scan_collection_interrupted(void) {
+  return should_stop_requested() || runtime_sleep_mode_active() ||
+         sm_shellcore_scan_deferred(NULL);
+}
+
 static bool collect_manual_path_visit(const char *manual_path, void *ctx_ptr) {
   manual_scan_ctx_t *ctx = (manual_scan_ctx_t *)ctx_ptr;
-  if (should_stop_requested() || runtime_sleep_mode_active())
+  if (scan_collection_interrupted())
     return false;
   if (*ctx->candidate_count >= ctx->max_candidates) {
     log_debug("  [MANUAL] candidate queue full (%d), remaining sources deferred",
@@ -1306,7 +1311,7 @@ static void note_backport_permission_failure(
 
 static bool repair_backport_path_permissions(
     const char *path, backport_permission_repair_t *repair) {
-  if (should_stop_requested() || runtime_sleep_mode_active())
+  if (scan_collection_interrupted())
     return false;
 
   struct stat st;
@@ -1338,7 +1343,7 @@ static bool repair_backport_path_permissions(
 
   bool completed = true;
   while (true) {
-    if (should_stop_requested() || runtime_sleep_mode_active()) {
+    if (scan_collection_interrupted()) {
       completed = false;
       break;
     }
@@ -1371,7 +1376,7 @@ static bool repair_backport_path_permissions(
 }
 
 static void repair_backport_permissions_for_scan_root(const char *scan_path) {
-  if (should_stop_requested() || runtime_sleep_mode_active())
+  if (scan_collection_interrupted())
     return;
 
   char backports_root[MAX_PATH];
@@ -1409,13 +1414,13 @@ static void collect_scan_candidates_from_root(
     int *candidate_count, const scan_app_db_context_t *app_db,
     char discovered_param_roots[][MAX_PATH],
     int *discovered_param_root_count, bool *unstable_found_out) {
-  if (should_stop_requested() || runtime_sleep_mode_active())
+  if (scan_collection_interrupted())
     return;
 
   // The permanent internal backport root is repaired once per scan below.
   if (strcmp(scan_path, DEFAULT_BACKPORT_SCAN_PATH) != 0)
     repair_backport_permissions_for_scan_root(scan_path);
-  if (should_stop_requested() || runtime_sleep_mode_active())
+  if (scan_collection_interrupted())
     return;
 
   unsigned int scan_depth = get_scan_depth_for_root(scan_path);
@@ -1444,7 +1449,7 @@ static void collect_scan_candidates_from_manual_list(
     const scan_app_db_context_t *app_db,
     char discovered_param_roots[][MAX_PATH], int *discovered_param_root_count,
     bool *unstable_found_out) {
-  if (should_stop_requested() || runtime_sleep_mode_active())
+  if (scan_collection_interrupted())
     return;
 
   (void)sm_manual_reconcile_deleted_titles(app_db->titles,
@@ -1476,7 +1481,7 @@ static void uninstall_blocked_ppsa_titles(
 
   int requested = 0;
   for (int i = 0; i < blocked_ppsa_titles->count &&
-                  !should_stop_requested() && !runtime_sleep_mode_active();
+                  !scan_collection_interrupted();
        i++) {
     const char *title_id = blocked_ppsa_titles->ids[i];
     if (request_blocked_ppsa_uninstall(title_id, NULL))
@@ -1552,7 +1557,7 @@ int collect_scan_candidates(scan_candidate_t *candidates, int max_candidates,
   };
   repair_backport_permissions_for_scan_root(DEFAULT_BACKPORT_SCAN_PATH);
   for (int i = 0; i < get_scan_path_count(); i++) {
-    if (should_stop_requested() || runtime_sleep_mode_active())
+    if (scan_collection_interrupted())
       break;
     char scan_path[MAX_PATH];
     if (!get_scan_path(i, scan_path))

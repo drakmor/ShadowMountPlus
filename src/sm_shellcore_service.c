@@ -65,6 +65,9 @@ typedef struct {
   char pending_launch_title_id[MAX_TITLE_ID];
   bool pending_sandbox_ready_handled;
   bool external_mutation_in_progress;
+  bool scan_in_progress;
+  bool scan_interrupted;
+  uint64_t scan_resume_us;
   char releasing_title_id[MAX_TITLE_ID];
 } shellcore_service_state_t;
 
@@ -567,6 +570,22 @@ bool sm_shellcore_ensure_title_runtime(const char *title_id) {
   return mount_managed_title_runtime(title_id, true, true, NULL) == 0;
 }
 
+// The pending title excludes new mutations. Let a scan leave its current
+// operation before claiming the mount, without waiting on user operations.
+static void interrupt_scan_locked(void) {
+  if (!g_service.scan_in_progress)
+    return;
+  g_service.scan_interrupted = true;
+  struct timespec deadline;
+  if (clock_gettime(CLOCK_REALTIME, &deadline) != 0)
+    return;
+  deadline.tv_sec++;
+  while (g_service.scan_in_progress && !g_service.stop_requested) {
+    if (pthread_cond_timedwait(&g_service.cond, &g_service.mutex, &deadline))
+      break;
+  }
+}
+
 static int handle_launch_request(const char *title_id) {
   pthread_mutex_lock(&g_service.mutex);
   bool was_busy = launch_preparation_pending_locked();
@@ -577,6 +596,7 @@ static int handle_launch_request(const char *title_id) {
                   sizeof(g_service.pending_launch_title_id));
     if (mount_owner_matches(&g_service.prepared, title_id))
       g_service.prepared.sandbox_ready_handled = false;
+    interrupt_scan_locked();
   }
   bool changed = was_busy != launch_preparation_pending_locked();
   pthread_mutex_unlock(&g_service.mutex);
@@ -835,6 +855,9 @@ bool sm_shellcore_service_bind_prepared_app(const char *title_id,
     g_service.pending_launch_title_id[0] = '\0';
     g_service.pending_sandbox_ready_handled = false;
   }
+  // A forwarder can launch another title immediately after binding.
+  if (was_busy && !launch_preparation_pending_locked())
+    g_service.scan_resume_us = monotonic_time_us() + 5000000u;
   bool changed = was_busy != launch_preparation_pending_locked();
   pthread_mutex_unlock(&g_service.mutex);
   if (changed)
@@ -1097,20 +1120,48 @@ bool sm_shellcore_source_is_protected(const char *path) {
   return false;
 }
 
-bool sm_shellcore_try_begin_external_mutation(void) {
+bool sm_shellcore_scan_deferred(uint64_t *resume_us) {
+  pthread_mutex_lock(&g_service.mutex);
+  uint64_t deadline = g_service.scan_resume_us;
+  bool deferred = launch_preparation_pending_locked() || g_service.scan_interrupted;
+  pthread_mutex_unlock(&g_service.mutex);
+  bool grace = deadline && monotonic_time_us() < deadline;
+  if (resume_us)
+    *resume_us = grace ? deadline : 0;
+  return deferred || grace;
+}
+
+static bool try_begin_mutation(bool scan) {
   pthread_mutex_lock(&g_service.mutex);
   bool available = !g_service.external_mutation_in_progress &&
                    !launch_preparation_pending_locked() &&
                    g_service.releasing_title_id[0] == '\0';
-  if (available)
+  if (available && scan && monotonic_time_us() < g_service.scan_resume_us)
+    available = false;
+  if (available) {
     g_service.external_mutation_in_progress = true;
+    g_service.scan_in_progress = scan;
+  }
   pthread_mutex_unlock(&g_service.mutex);
   return available;
+}
+
+bool sm_shellcore_try_begin_external_mutation(void) {
+  return try_begin_mutation(false);
+}
+
+bool sm_shellcore_try_begin_scan(void) {
+  return try_begin_mutation(true);
 }
 
 void sm_shellcore_end_external_mutation(void) {
   pthread_mutex_lock(&g_service.mutex);
   g_service.external_mutation_in_progress = false;
+  if (g_service.scan_in_progress) {
+    g_service.scan_in_progress = false;
+    g_service.scan_interrupted = false;
+    pthread_cond_broadcast(&g_service.cond);
+  }
   pthread_mutex_unlock(&g_service.mutex);
 }
 
@@ -1448,6 +1499,8 @@ bool sm_shellcore_service_start(void) {
   g_service.pending_launch_title_id[0] = '\0';
   g_service.pending_sandbox_ready_handled = false;
   g_service.external_mutation_in_progress = false;
+  g_service.scan_in_progress = g_service.scan_interrupted = false;
+  g_service.scan_resume_us = 0;
   g_service.releasing_title_id[0] = '\0';
   int rc = sm_thread_create(&g_service.thread, false, service_thread_main, NULL);
   if (rc != 0) {
@@ -1493,6 +1546,8 @@ void sm_shellcore_service_stop(void) {
   g_service.pending_launch_title_id[0] = '\0';
   g_service.pending_sandbox_ready_handled = false;
   g_service.external_mutation_in_progress = false;
+  g_service.scan_in_progress = g_service.scan_interrupted = false;
+  g_service.scan_resume_us = 0;
   g_service.releasing_title_id[0] = '\0';
   pthread_mutex_unlock(&g_service.mutex);
   (void)unlink(SM_SHELLCORE_SOCKET_PATH);

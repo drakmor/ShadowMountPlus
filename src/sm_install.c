@@ -477,7 +477,7 @@ void process_scan_candidates(const scan_candidate_t *candidates,
 
   for (int i = 0; i < candidate_count; i++) {
     if (should_stop_requested() || runtime_sleep_mode_active() ||
-        !sm_game_lifecycle_background_title(NULL))
+        sm_shellcore_scan_deferred(NULL) || !sm_game_lifecycle_background_title(NULL))
       return;
 
     const scan_candidate_t *c = &candidates[i];

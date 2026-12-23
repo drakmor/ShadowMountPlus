@@ -57,6 +57,9 @@ bool sm_shellcore_title_is_protected(const char *title_id);
 bool sm_shellcore_source_is_protected(const char *path);
 // Exclude new launch preparation while an external AppInst mutation runs.
 bool sm_shellcore_try_begin_external_mutation(void);
+// Scans yield to launches. Pair either successful claim with end_external_mutation.
+bool sm_shellcore_try_begin_scan(void);
+bool sm_shellcore_scan_deferred(uint64_t *resume_us);
 void sm_shellcore_end_external_mutation(void);
 
 #endif

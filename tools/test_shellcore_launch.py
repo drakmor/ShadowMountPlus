@@ -26,7 +26,9 @@ def main():
         "finish_prepared_title", "begin_runtime_release", "end_runtime_release",
         "release_title_runtime_expected", "release_title_runtime",
         "sm_shellcore_release_title_runtime", "cleanup_abandoned_launch",
-        "mount_managed_title_runtime", "handle_launch_request",
+        "mount_managed_title_runtime", "interrupt_scan_locked", "handle_launch_request",
+        "sm_shellcore_scan_deferred", "try_begin_mutation", "sm_shellcore_try_begin_scan",
+        "sm_shellcore_try_begin_external_mutation", "sm_shellcore_end_external_mutation",
         "sm_shellcore_service_bind_prepared_app", "sm_shellcore_service_note_game_exit",
         "reset_switch_title_mount", "handle_launch_failed_request"]
     with tempfile.TemporaryDirectory(prefix="sm-launch-") as directory:
