@@ -34,12 +34,6 @@ uint8_t bump_image_mount_attempts(const char *path);
 void clear_image_mount_attempts(const char *path);
 // Clear image-mount retry counters for every tracked source path.
 size_t reset_all_image_mount_attempts(void);
-// Return whether backport overlay remounts are suppressed for a path.
-bool is_backport_mount_blocked(const char *path);
-// Record the first failed backport overlay mount for a path.
-void note_backport_mount_failure(const char *path);
-// Clear failed backport overlay mount state for a path.
-void clear_backport_mount_failure(const char *path);
 // Return true once while permission repair for a backport root is incomplete.
 bool note_backport_permissions_incomplete_once(const char *path);
 // Allow a recovered backport root to report a future permission failure.

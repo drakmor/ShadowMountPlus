@@ -12,7 +12,6 @@ struct PathStateEntry {
   uint8_t image_mount_attempts;
   bool missing_param_limit_logged;
   bool image_mount_limit_logged;
-  bool backport_mount_blocked;
   bool backport_permissions_incomplete_logged;
   bool manual_missing_source_logged;
   bool game_info_cached;
@@ -86,7 +85,6 @@ static struct PathStateEntry *create_path_state(const char *path) {
           continue;
         if (g_path_state[k].missing_param_attempts == 0 &&
             g_path_state[k].image_mount_attempts == 0 &&
-            !g_path_state[k].backport_mount_blocked &&
             !g_path_state[k].backport_permissions_incomplete_logged &&
             !g_path_state[k].manual_missing_source_logged &&
             !g_path_state[k].module_case_checked &&
@@ -292,33 +290,6 @@ size_t reset_all_image_mount_attempts(void) {
     reset_count++;
   }
   return reset_count;
-}
-
-bool is_backport_mount_blocked(const char *path) {
-  if (!path || path[0] == '\0')
-    return false;
-  struct PathStateEntry *entry = find_path_state(path);
-  return entry ? entry->backport_mount_blocked : false;
-}
-
-void note_backport_mount_failure(const char *path) {
-  if (!path || path[0] == '\0')
-    return;
-  struct PathStateEntry *entry = get_or_create_path_state(path);
-  if (!entry)
-    return;
-  if (entry->backport_mount_blocked)
-    return;
-  entry->backport_mount_blocked = true;
-}
-
-void clear_backport_mount_failure(const char *path) {
-  if (!path || path[0] == '\0')
-    return;
-  struct PathStateEntry *entry = find_path_state(path);
-  if (!entry)
-    return;
-  entry->backport_mount_blocked = false;
 }
 
 bool note_backport_permissions_incomplete_once(const char *path) {
