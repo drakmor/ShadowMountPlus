@@ -332,19 +332,34 @@ static int copy_file_read_ahead(int source_fd, int destination_fd, off_t source_
       source_size < 2 * STORAGE_COPY_BUFFER_SIZE ? 1024u * 1024u : STORAGE_COPY_BUFFER_SIZE;
   while (chunk_size > 256u * 1024u && (uint64_t)source_size < 2 * chunk_size)
     chunk_size /= 2;
+  /* Large SMB sources may grow parallel sessions; give them enough requests per
+   * read to keep every session busy. */
+  void *first = buffer;
+  if (sm_vfs_remote_fd(source_fd) && (uint64_t)source_size >= 8ull * SM_VFS_SMB_PARALLEL_CHUNK) {
+    void *larger = malloc(SM_VFS_SMB_PARALLEL_CHUNK);
+    if (larger) {
+      first = larger;
+      chunk_size = SM_VFS_SMB_PARALLEL_CHUNK;
+    }
+  }
   void *second = malloc(chunk_size);
-  if (!second) return 0;
+  if (!second) {
+    if (first != buffer) free(first);
+    return 0;
+  }
   storage_read_ahead_t state = {.source_fd = source_fd,
-                                .buffers = {buffer, second},
+                                .buffers = {first, second},
                                 .source_size = source_size,
                                 .chunk_size = chunk_size};
   if (pthread_mutex_init(&state.mutex, NULL)) {
     free(second);
+    if (first != buffer) free(first);
     return 0;
   }
   if (pthread_cond_init(&state.cond, NULL)) {
     pthread_mutex_destroy(&state.mutex);
     free(second);
+    if (first != buffer) free(first);
     return 0;
   }
   pthread_t reader;
@@ -353,6 +368,7 @@ static int copy_file_read_ahead(int source_fd, int destination_fd, off_t source_
     pthread_cond_destroy(&state.cond);
     pthread_mutex_destroy(&state.mutex);
     free(second);
+    if (first != buffer) free(first);
     return 0;
   }
   unsigned slot = 0;
@@ -396,6 +412,7 @@ static int copy_file_read_ahead(int source_fd, int destination_fd, off_t source_
   pthread_cond_destroy(&state.cond);
   pthread_mutex_destroy(&state.mutex);
   free(second);
+  if (first != buffer) free(first);
   *stats = (storage_copy_stats_t){.bytes = bytes,
                                   .data_us = monotonic_time_us() - started,
                                   .read_us = state.read_us,

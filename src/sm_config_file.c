@@ -42,6 +42,7 @@ const sm_config_key_t sm_config_keys[] = {
   {"sectors", "lvd_pfs", "lvd_pfs_sector_size"},
   {"sectors", "md_exfat", "md_exfat_sector_size"},
   {"sectors", "md_ufs", "md_ufs_sector_size"},
+  {"transfer", "smb_sessions", "smb_sessions"},
 };
 const size_t sm_config_key_count = sizeof(sm_config_keys) / sizeof(sm_config_keys[0]);
 

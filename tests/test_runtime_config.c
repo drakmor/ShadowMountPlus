@@ -180,6 +180,27 @@ static void test_logging_flags(void) {
   assert(sm_config_library_sync_notification());
 }
 
+static void test_smb_sessions(void) {
+  static const struct {
+    const char *value;
+    bool valid;
+    uint32_t expected;
+  } cases[] = {{"auto", true, 0}, {"AUTO", true, 0}, {"1", true, 1}, {"16", true, 16},
+               {"0", false, 0}, {"17", false, 0}, {"two", false, 0}};
+  FILE *file = fopen(CONFIG_FILE, "w");
+  assert(file && fputs("[config]\nversion=2\n", file) >= 0);
+  assert(!fclose(file) && load_runtime_config());
+  assert(runtime_config().smb_sessions == 0);
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    file = fopen(CONFIG_FILE, "w");
+    assert(file);
+    fprintf(file, "[config]\nversion=2\n[transfer]\nsmb_sessions=%s\n", cases[i].value);
+    assert(!fclose(file));
+    assert(load_runtime_config() == cases[i].valid);
+    if (cases[i].valid) assert(runtime_config().smb_sessions == cases[i].expected);
+  }
+}
+
 static void put_file(const char *path, const char *text) {
   FILE *f = fopen(path, "w");
   assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
@@ -387,6 +408,7 @@ int main(void) {
   test_editing();
   test_concurrent_writers();
   test_logging_flags();
+  test_smb_sessions();
   write_config(1);
   assert(load_runtime_config());
   runtime_config_t *retained = sm_config_snapshot_new();

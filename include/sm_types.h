@@ -168,6 +168,7 @@ typedef struct runtime_config {
   uint32_t scan_depth;
   uint32_t scan_interval_us;
   uint32_t stability_wait_seconds;
+  uint32_t smb_sessions; /* parallel SMB read sessions per file; 0 = auto */
   uint32_t auto_remove_missing_delay_seconds;
   uint32_t fan_target_temperature_c;
   int32_t language_id;

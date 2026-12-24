@@ -54,6 +54,8 @@
 #define MAX_STABILITY_WAIT_SECONDS 3600u
 #define MIN_AUTO_REMOVE_MISSING_DELAY_SECONDS 1u
 #define MAX_AUTO_REMOVE_MISSING_DELAY_SECONDS 86400u
+/* Upper bound for parallel SMB read sessions per file ([transfer] smb_sessions). */
+#define MAX_SMB_SESSIONS 16u
 
 #define APP_DB_QUERY_BUSY_RETRIES 3
 #define APP_DB_UPDATE_BUSY_RETRIES 25

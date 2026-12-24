@@ -3,6 +3,7 @@
  * ShadowMountPlus integration and named-connection support. */
 #include "sm_platform.h"
 #define SM_VFS_IMPLEMENTATION
+#include "sm_config_mount.h"
 #include "sm_runtime.h"
 #include "sm_smb.h"
 #include "sm_time.h"
@@ -27,9 +28,23 @@
 #define SMB_FD_BASE 0x40000000
 #define SMB_FD_COUNT 64
 #define SMB_IO_REQUESTS 8
+#define SMB_IO_REQUESTS_MAX 32
 #define SMB_IO_BLOCK (1024 * 1024)
 #define SMB_IO_WRITE_BLOCK (4 * 1024 * 1024)
+/* Parallel read sessions. The console clamps every socket receive buffer to
+ * 512 KiB, so one TCP connection cannot exceed 512 KiB per round trip. Large
+ * sequential reads open extra sessions on the same file and spread requests
+ * across them. */
+#define SMB_LANES_MAX MAX_SMB_SESSIONS
+#define SMB_LANE_START_BYTES (64ull * 1024 * 1024)
+#define SMB_LANE_WINDOW_BYTES (32ull * 1024 * 1024)
+#define SMB_LANE_WINDOW_US 500000ull
 enum { SMB_FLUSH_NONE, SMB_FLUSH_PENDING, SMB_FLUSH_DONE };
+enum { SMB_RAMP_IDLE, SMB_RAMP_PROBING, SMB_RAMP_SETTLED };
+typedef struct smb_lane {
+  struct smb2_context *ctx;
+  struct smb2fh *file;
+} smb_lane_t;
 typedef struct remote_file {
   struct smb2_context *ctx;
   sm_vfs_dir_t *owner;
@@ -38,8 +53,28 @@ typedef struct remote_file {
   int used;
   bool read_only;
   int flush_state, flush_error;
+  /* Extra read sessions; lane 0 is ctx/owner + file above. Only files opened
+   * O_RDONLY keep their path and may grow lanes. */
+  char *path;
+  /* Endpoint resolved at open; extra lanes must resolve to the same one. */
+  sm_smb_address_t *source;
+  unsigned extra_lanes, best_sessions;
+  smb_lane_t lanes[SMB_LANES_MAX - 1];
+  int ramp_state;
+  uint64_t read_bytes, window_bytes, window_us, best_rate;
 } remote_file_t;
 static remote_file_t remote_files[SMB_FD_COUNT];
+static void drop_lanes(remote_file_t *f);
+/* Forget what extra lanes need; parallel reads stay off for this file. */
+static void release_lane_source(remote_file_t *f) {
+  free(f->path);
+  f->path = NULL;
+  if (f->source) {
+    memset(f->source, 0, sizeof(*f->source));
+    free(f->source);
+    f->source = NULL;
+  }
+}
 struct sm_vfs_dir {
   DIR *native;
   struct smb2_context *ctx;
@@ -432,6 +467,14 @@ int sm_vfs_open(const char *path, int flags, ...) {
                                         .read_only = a.read_only,
                                         .used = 1};
   if (owner) ++owner->users;
+  /* Only plain reads may grow parallel sessions; a missing copy only disables them. */
+  if ((flags & O_ACCMODE) == O_RDONLY) {
+    remote_file_t *opened = &remote_files[index];
+    opened->path = strdup(path);
+    opened->source = malloc(sizeof(*opened->source));
+    if (opened->source) *opened->source = a;
+    if (!opened->path || !opened->source) release_lane_source(opened);
+  }
   if (flags & (O_CREAT | O_TRUNC)) clear_directory_stat_cache(remote_files[index].device);
   sm_smb_unlock();
   return SMB_FD_BASE + (int)index;
@@ -459,22 +502,160 @@ int sm_vfs_close(int fd) {
     release_directory(f->owner);
   } else if (ctx)
     smb2_destroy_context(ctx);
+  drop_lanes(f);
+  release_lane_source(f);
   memset(f, 0, sizeof(*f));
   sm_smb_unlock();
   errno = result < 0 ? error : original_errno;
   return result;
 }
+/* ---- parallel read sessions ---- */
+
+static struct smb2_context *lane_context(remote_file_t *f, unsigned lane) {
+  return lane ? f->lanes[lane - 1].ctx : file_context(f);
+}
+static struct smb2fh *lane_file(remote_file_t *f, unsigned lane) {
+  return lane ? f->lanes[lane - 1].file : f->file;
+}
+
+/* Destroying a context drops its open handle with the connection; callbacks of
+ * a destroyed context never run, so this is safe with requests in flight. */
+static void drop_lane(remote_file_t *f, unsigned lane) {
+  smb_lane_t *slot = &f->lanes[lane - 1];
+  if (slot->ctx) smb2_destroy_context(slot->ctx);
+  *slot = (smb_lane_t){0};
+}
+static void drop_lanes(remote_file_t *f) {
+  for (unsigned lane = 1; lane <= f->extra_lanes; ++lane) drop_lane(f, lane);
+  f->extra_lanes = 0;
+}
+/* Close gaps left by failed lanes; only called with no request in flight. */
+static void compact_lanes(remote_file_t *f) {
+  unsigned kept = 0;
+  for (unsigned i = 0; i < f->extra_lanes; ++i)
+    if (f->lanes[i].ctx) f->lanes[kept++] = f->lanes[i];
+  for (unsigned i = kept; i < f->extra_lanes; ++i) f->lanes[i] = (smb_lane_t){0};
+  f->extra_lanes = kept;
+}
+
+static bool same_source(const sm_smb_address_t *a, const sm_smb_address_t *b) {
+  return !strcasecmp(a->server, b->server) && !strcasecmp(a->share, b->share) &&
+         !strcmp(a->relative, b->relative) && !strcmp(a->user, b->user) &&
+         !strcmp(a->domain, b->domain) && !strcmp(a->password, b->password);
+}
+
+static int open_lane(remote_file_t *f) {
+  if (!f->path || !f->source || f->extra_lanes >= SMB_LANES_MAX - 1) return -1;
+  sm_smb_address_t address;
+  struct smb2_context *ctx = sm_smb_connect_path(f->path, &address);
+  /* A configuration reload may have repointed the alias since open: every
+   * lane of a descriptor must read the same file on the same server. */
+  bool same = ctx && same_source(f->source, &address);
+  struct smb2fh *file = same ? smb2_open(ctx, address.relative, O_RDONLY) : NULL;
+  memset(address.password, 0, sizeof(address.password));
+  if (!file) {
+    log_debug("  [SMB] parallel: extra session failed: %s",
+              !ctx ? strerror(errno) : !same ? "share changed since open" : smb2_get_error(ctx));
+    if (ctx) smb2_destroy_context(ctx);
+    return -1;
+  }
+  /* The path may now name a different file (replaced on the server while
+   * open). Only a handle with the same file ID, size and times may join. */
+  struct smb2_stat_64 primary, extra;
+  if (smb2_fstat(file_context(f), f->file, &primary) || smb2_fstat(ctx, file, &extra) ||
+      !primary.smb2_ino || primary.smb2_ino != extra.smb2_ino ||
+      primary.smb2_size != extra.smb2_size || primary.smb2_mtime != extra.smb2_mtime ||
+      primary.smb2_mtime_nsec != extra.smb2_mtime_nsec ||
+      primary.smb2_btime != extra.smb2_btime || primary.smb2_btime_nsec != extra.smb2_btime_nsec) {
+    log_debug("  [SMB] parallel: extra session declined: file identity differs or is unknown");
+    smb2_close(ctx, file);
+    smb2_destroy_context(ctx);
+    return -1;
+  }
+  f->lanes[f->extra_lanes++] = (smb_lane_t){.ctx = ctx, .file = file};
+  return 0;
+}
+
+static void ramp_settle(remote_file_t *f, const char *reason) {
+  f->ramp_state = SMB_RAMP_SETTLED;
+  log_debug("  [SMB] parallel: sessions=%u settled (%s) best=%llu KB/s", f->extra_lanes + 1, reason,
+            (unsigned long long)(f->best_rate / 1000));
+}
+
+/* Open sessions until `total` exist; returns false if the server refused one. */
+static bool grow_lanes(remote_file_t *f, unsigned total) {
+  while (f->extra_lanes + 1 < total)
+    if (open_lane(f)) return false;
+  return true;
+}
+
+/* Measure one session, then double (2, 4, 8, 16) while each step raises
+ * throughput by more than 10%; a step that does not is undone. Doubling keeps
+ * each step's gain above Wi-Fi noise. Time counts only SMB I/O, so a slow
+ * destination does not stop the ramp. */
+static void ramp_update(remote_file_t *f, uint64_t bytes, uint64_t elapsed_us) {
+  if (!f->path || f->ramp_state == SMB_RAMP_SETTLED) return;
+  f->read_bytes += bytes;
+  if (f->ramp_state == SMB_RAMP_IDLE) {
+    if (f->read_bytes < SMB_LANE_START_BYTES) return;
+    uint32_t configured = runtime_config().smb_sessions;
+    if (configured == 1) {
+      f->ramp_state = SMB_RAMP_SETTLED;
+      return;
+    }
+    if (configured > 1) {
+      grow_lanes(f, configured);
+      ramp_settle(f, "configured");
+      return;
+    }
+    f->ramp_state = SMB_RAMP_PROBING;
+    f->window_bytes = f->window_us = f->best_rate = 0;
+    f->best_sessions = 1;
+    return;
+  }
+  f->window_bytes += bytes;
+  f->window_us += elapsed_us;
+  if (f->window_bytes < SMB_LANE_WINDOW_BYTES || f->window_us < SMB_LANE_WINDOW_US) return;
+  uint64_t rate = f->window_bytes * 1000000ull / f->window_us; /* bytes per second */
+  f->window_bytes = f->window_us = 0;
+  unsigned sessions = f->extra_lanes + 1;
+  log_debug("  [SMB] parallel: sessions=%u rate=%llu KB/s best=%llu KB/s", sessions,
+            (unsigned long long)(rate / 1000), (unsigned long long)(f->best_rate / 1000));
+  if (!f->best_rate || rate * 10 > f->best_rate * 11) {
+    f->best_rate = rate;
+    f->best_sessions = sessions;
+    if (sessions >= SMB_LANES_MAX)
+      ramp_settle(f, "maximum");
+    else if (!grow_lanes(f, sessions * 2 < SMB_LANES_MAX ? sessions * 2 : SMB_LANES_MAX))
+      ramp_settle(f, "extra session refused");
+    return;
+  }
+  /* The last step did not help: undo it. On a saturated path extra
+   * connections only lengthen the queue and raise latency. */
+  while (f->extra_lanes + 1 > f->best_sessions) {
+    drop_lane(f, f->extra_lanes);
+    f->extra_lanes--;
+  }
+  ramp_settle(f, "no gain");
+}
+
+/* ---- batched SMB I/O ---- */
+
 typedef struct smb_io_batch smb_io_batch_t;
 typedef struct smb_io_request {
   smb_io_batch_t *batch;
   uint8_t *data;
   uint64_t offset;
   size_t length, completed;
+  unsigned lane;
+  bool in_flight;
 } smb_io_request_t;
 struct smb_io_batch {
   remote_file_t *file;
   int write, pending, error;
   bool credit_limited;
+  unsigned dropping; /* lane + 1 while its context is destroyed, else 0 */
+  uint32_t failed_lanes; /* extra lanes whose request failed; bit = lane */
   uint8_t *data;
   uint64_t offset, deadline;
   size_t size, next, block;
@@ -499,6 +680,20 @@ static void smb_io_complete(struct smb2_context *ctx, int status, void *data, vo
   smb_io_request_t *request = opaque;
   smb_io_batch_t *batch = request->batch;
   batch->pending--;
+  request->in_flight = false;
+  /* smb2_destroy_context completes queued PDUs with SMB2_STATUS_SHUTDOWN; a
+   * dropped extra session's ranges are re-read on the first session. */
+  if (batch->dropping && request->lane + 1 == batch->dropping) return;
+  if (status < 0 && request->lane) {
+    /* An extra session failed (libsmb2 also reports its own timeouts here).
+     * The context cannot be destroyed from its own callback: smb_io drops the
+     * lane after servicing and re-reads the range on the first session. */
+    log_debug("  [SMB] parallel: request on session %u failed: status=%d detail=%s",
+              request->lane + 1, -status, smb2_get_error(ctx));
+    batch->failed_lanes |= 1u << request->lane;
+    batch->credit_limited = true;
+    return;
+  }
   if (status < 0) {
     if (!batch->error) {
       batch->error = -status;
@@ -528,23 +723,56 @@ static void smb_io_complete(struct smb2_context *ctx, int status, void *data, vo
 static int smb_io_submit(smb_io_request_t *request) {
   smb_io_batch_t *batch = request->batch;
   remote_file_t *f = batch->file;
+  if (request->lane && !lane_context(f, request->lane)) request->lane = 0;
+  struct smb2_context *ctx = lane_context(f, request->lane);
+  struct smb2fh *file = lane_file(f, request->lane);
   uint32_t length = (uint32_t)(request->length - request->completed);
   int result =
       batch->write
-          ? smb2_pwrite_async(file_context(f), f->file, request->data + request->completed, length,
+          ? smb2_pwrite_async(ctx, file, request->data + request->completed, length,
                               request->offset + request->completed, smb_io_complete, request)
-          : smb2_pread_async(file_context(f), f->file, request->data + request->completed, length,
+          : smb2_pread_async(ctx, file, request->data + request->completed, length,
                              request->offset + request->completed, smb_io_complete, request);
   if (result >= 0) {
     batch->pending++;
+    request->in_flight = true;
   }
   return result;
+}
+
+/* An extra session failed: forget its requests (their callbacks can no longer
+ * run) and finish their exact ranges on the first session, serially, like a
+ * credit-limited batch. Parallel growth stops for this file. */
+static void fail_lane(remote_file_t *f, smb_io_batch_t *batch, smb_io_request_t *requests,
+                      size_t window, unsigned lane, int error) {
+  log_debug("  [SMB] parallel: session %u of %u lost (status=%d detail=%s), continuing", lane + 1,
+            f->extra_lanes + 1, error, smb2_get_error(lane_context(f, lane)));
+  batch->dropping = lane + 1;
+  drop_lane(f, lane);
+  batch->dropping = 0;
+  for (size_t i = 0; i < window; ++i) {
+    smb_io_request_t *request = &requests[i];
+    if (request->lane != lane) continue;
+    if (request->in_flight) {
+      request->in_flight = false;
+      batch->pending--;
+    }
+    request->lane = 0;
+  }
+  batch->credit_limited = true;
+  /* Requests still in flight keep the deadline of their last reply, so the
+   * first session stays bounded to 5 s without progress. Only when nothing is
+   * left in flight do the reassigned ranges start a fresh wait. */
+  if (!batch->pending) batch->deadline = monotonic_time_us() + 5000000;
+  f->ramp_state = SMB_RAMP_SETTLED;
 }
 
 /* Caller owns the SMB lock and buffer until every queued callback completes. */
 static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset, int writing) {
   if (!size) return 0;
-  if (size > SMB_IO_BLOCK * SMB_IO_REQUESTS) size = SMB_IO_BLOCK * SMB_IO_REQUESTS;
+  unsigned lanes = writing ? 1 : f->extra_lanes + 1;
+  size_t requests_max = writing ? SMB_IO_REQUESTS : SMB_IO_REQUESTS_MAX;
+  if (size > SMB_IO_BLOCK * requests_max) size = SMB_IO_BLOCK * requests_max;
   if (offset > INT64_MAX - size) {
     errno = EOVERFLOW;
     return -1;
@@ -556,7 +784,10 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
    * Reads retain their smaller rolling window; negotiated limits still apply. */
   size_t limit = writing ? SMB_IO_WRITE_BLOCK : SMB_IO_BLOCK;
   size_t block = maximum < limit ? maximum : limit;
-  size_t window = size >= 256 * 1024 ? SMB_IO_REQUESTS : 1;
+  /* Two requests per session keep each 512 KiB receive window full. */
+  size_t window = SMB_IO_REQUESTS;
+  if (lanes * 2 > window) window = lanes * 2 < requests_max ? lanes * 2 : requests_max;
+  if (size < 256 * 1024) window = 1;
   if (smb2_get_dialect(ctx) <= SMB2_VERSION_0202 && block > 65536) block = 65536;
   if (!block) {
     errno = EIO;
@@ -569,10 +800,11 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
                           .size = size,
                           .block = block,
                           .deadline = monotonic_time_us() + 5000000};
-  smb_io_request_t requests[SMB_IO_REQUESTS] = {0};
+  smb_io_request_t requests[SMB_IO_REQUESTS_MAX] = {0};
   for (size_t i = 0; i < window && batch.next < batch.size; ++i) {
     smb_io_request_t *request = &requests[i];
     request->batch = &batch;
+    request->lane = (unsigned)(i % lanes);
     int result = smb_io_next(request);
     if (result < 0) {
       batch.error = -result;
@@ -610,16 +842,59 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
         break;
       }
     }
-    struct pollfd pfd = {.fd = smb2_get_fd(ctx), .events = smb2_which_events(ctx)};
-    int result = poll(&pfd, 1, 1000);
+    struct pollfd pfds[SMB_LANES_MAX];
+    unsigned polled[SMB_LANES_MAX];
+    nfds_t count = 0;
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      struct smb2_context *lane_ctx = lane_context(f, lane);
+      if (!lane_ctx) continue;
+      pfds[count] = (struct pollfd){.fd = smb2_get_fd(lane_ctx), .events = smb2_which_events(lane_ctx)};
+      polled[count++] = lane;
+    }
+    int result = poll(pfds, count, 1000);
     if (result < 0 && errno == EINTR) continue;
     bool stopping = should_stop_requested() || runtime_sleep_mode_active();
+    int error = stopping ? ECANCELED : result < 0 ? errno : 0;
+    bool first_failed = error != 0;
+    for (nfds_t i = 0; !first_failed && i < count; ++i) {
+      unsigned lane = polled[i];
+      if (smb2_service(lane_context(f, lane), pfds[i].revents) >= 0) continue;
+      if (!lane) {
+        error = EIO;
+        first_failed = true;
+      } else {
+        fail_lane(f, &batch, requests, window, lane, EIO);
+      }
+    }
+    /* Extra sessions whose requests failed while servicing (libsmb2 also
+     * reports its own PDU timeouts this way) are dropped before the timeout is
+     * judged, so their ranges are re-read on the first session. */
+    for (unsigned lane = 1; !first_failed && batch.failed_lanes && lane < lanes; ++lane) {
+      if (!(batch.failed_lanes & (1u << lane))) continue;
+      batch.failed_lanes &= ~(1u << lane);
+      if (lane_context(f, lane)) fail_lane(f, &batch, requests, window, lane, EIO);
+    }
     bool timed_out = monotonic_time_us() >= batch.deadline;
-    if (result < 0 || stopping || timed_out || smb2_service(ctx, pfd.revents) < 0) {
-      batch.error = stopping ? ECANCELED : timed_out ? ETIMEDOUT : result < 0 ? errno : EIO;
+    if (!first_failed && timed_out) {
+      /* Give up on stalled extra sessions first; the first session keeps the
+       * original timeout behavior. */
+      bool extra_stalled = false;
+      for (size_t i = 0; i < window; ++i)
+        if (requests[i].in_flight && requests[i].lane) {
+          fail_lane(f, &batch, requests, window, requests[i].lane, ETIMEDOUT);
+          extra_stalled = true;
+        }
+      if (!extra_stalled) {
+        error = ETIMEDOUT;
+        first_failed = true;
+      }
+    }
+    if (first_failed) {
+      batch.error = error;
       if (!stopping)
         log_debug("  [SMB] I/O stopped: status=%d detail=%s", batch.error, smb2_get_error(ctx));
       /* Destroy while callbacks still own valid stack state and caller buffers. */
+      drop_lanes(f);
       if (f->owner)
         invalidate_directory(f->owner, batch.error);
       else {
@@ -630,6 +905,7 @@ static ssize_t smb_io(remote_file_t *f, void *data, size_t size, uint64_t offset
       break;
     }
   }
+  if (f->file) compact_lanes(f);
   if (batch.error) {
     errno = batch.error;
     return -1;
@@ -651,10 +927,13 @@ static ssize_t remote_io(int fd, void *data, size_t size, off_t offset, int writ
   }
   int64_t position = f ? smb2_lseek(file_context(f), f->file, 0, SEEK_CUR, NULL) : -1;
   if (f && position < 0) errno = (int)-position;
+  uint64_t started = monotonic_time_us();
   ssize_t result =
       f && position >= 0
           ? smb_io(f, data, size, sequential ? (uint64_t)position : (uint64_t)offset, writing)
           : -1;
+  if (f && !writing && result > 0 && f->file)
+    ramp_update(f, (uint64_t)result, monotonic_time_us() - started);
   if (f && file_context(f) && position >= 0)
     smb2_lseek(file_context(f), f->file, position + (sequential && result >= 0 ? result : 0),
                SEEK_SET, NULL);
