@@ -221,6 +221,8 @@ You can browse shares, copy or move game folders/images between the console and 
 - **SMB2/SMB3 only**; SMB1 is unsupported.
 - SMB shares are **not** used for automatic background game scanning or direct game launches. Games/images must be copied to compatible console storage first.
 - Up to **16 SMB connections** can be configured.
+- The console limits each network connection to 512 KiB in flight, which caps a single SMB session at roughly 50 MB/s over 10 ms of latency (Wi-Fi, mesh backhaul). Large reads therefore open extra sessions to the same share automatically, adding them while throughput improves (`[transfer] smb_sessions`, default `auto`, up to 16; `1` disables this).
+- If a share stops answering for more than 5 seconds during a read (for example a Wi-Fi stall), the session is reconnected and the same range is read again, up to 4 times with 1, 2, 4 and 8 second pauses, before the copy or install fails. Only the same file, unchanged since it was opened, is resumed. Writes still fail on the first timeout.
 - Guest access and `DOMAIN\user` usernames are supported where permitted by the server.
 - Connections can be disabled or configured read-only.
 - Saved SMB credentials are stored in `config.ini` in plaintext; protect that file and its backups.
@@ -251,6 +253,7 @@ Most common options are available through the web interface. For complete accept
 | `[fakelib]` | `enabled`, `default_mode`, `global_enabled`, `global_path` | Fakelib overlays |
 | `[emulators]` | `update_enabled`, `path`, `auto_update_ampr` | Optional emulator-library updates |
 | `[fan]` | `target_temperature` | Optional fan target adjustment |
+| `[transfer]` | `smb_sessions` | Parallel SMB read sessions (`auto` or `1`..`16`) |
 | `[smb:NAME]` | `path`, `username`, `password`, `active` | Named network shares |
 
 New configurations use `[config]` with `version = 2`. If a setting is omitted, its default applies. **Do not remove the version marker.** Profile changes take effect on the next game launch or image mount, rather than interrupting a running game.
