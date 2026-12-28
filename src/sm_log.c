@@ -6,11 +6,16 @@
 #include "sm_types.h"
 #include "sm_paths.h"
 
-static sm_error_t g_last_error;
+#ifndef SM_LOG_MAX_BYTES
+#define SM_LOG_MAX_BYTES (5u * 1024u * 1024u)
+#endif
+
+static _Thread_local sm_error_t g_last_error;
 static bool g_notifications_initialized = false;
 static pthread_mutex_t g_notifications_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_log_mutex = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_log_file = NULL;
+static uint64_t g_log_file_bytes = 0;
 
 extern unsigned char smp_icon_png[];
 extern unsigned int smp_icon_png_len;
@@ -34,8 +39,8 @@ static bool ensure_notification_icon_present(void) {
   if (stat(NOTIFY_ICON_FILE, &st) == 0 && st.st_size > 0)
     return true;
 
-  (void)mkdir("/user/data", 0777);
-  (void)mkdir(NOTIFY_ICON_DIR, 0777);
+  (void)mkdir("/user/data", 0755);
+  (void)mkdir(NOTIFY_ICON_DIR, 0755);
   FILE *fp = fopen(NOTIFY_ICON_FILE, "wb");
   if (!fp) {
     log_debug("  [NOTIFY] icon create failed: %s (%s)", NOTIFY_ICON_FILE,
@@ -265,14 +270,33 @@ static void notify_system_plain_l10n_v(sm_l10n_key_t key, va_list args) {
   notify_system_plain_v(sm_l10n_get(key), args);
 }
 
+static void rotate_log_file_locked(void) {
+  if (g_log_file) {
+    (void)fflush(g_log_file);
+    (void)fclose(g_log_file);
+    g_log_file = NULL;
+  }
+  g_log_file_bytes = 0;
+  (void)unlink(LOG_FILE_PREV);
+  (void)rename(LOG_FILE, LOG_FILE_PREV);
+}
+
 static FILE *ensure_log_file_open_locked(void) {
   if (g_log_file)
     return g_log_file;
 
-  (void)mkdir(LOG_DIR, 0777);
+  (void)mkdir(LOG_DIR, 0755);
   g_log_file = fopen(LOG_FILE, "a");
-  if (!g_log_file)
+  if (!g_log_file) {
+    g_log_file_bytes = 0;
     return NULL;
+  }
+
+  struct stat st;
+  if (fstat(fileno(g_log_file), &st) == 0 && st.st_size > 0)
+    g_log_file_bytes = (uint64_t)st.st_size;
+  else
+    g_log_file_bytes = 0;
 
   return g_log_file;
 }
@@ -281,6 +305,13 @@ static void log_to_file_locked(const char *fmt, va_list args) {
   FILE *fp = ensure_log_file_open_locked();
   if (!fp)
     return;
+
+  if (g_log_file_bytes >= SM_LOG_MAX_BYTES) {
+    rotate_log_file_locked();
+    fp = ensure_log_file_open_locked();
+    if (!fp)
+      return;
+  }
 
   va_list args_file;
   time_t rawtime;
@@ -292,11 +323,17 @@ static void log_to_file_locked(const char *fmt, va_list args) {
   (void)strftime(buffer, sizeof(buffer), "%H:%M:%S", &tm_local);
 
   va_copy(args_file, args);
-  fprintf(fp, "[%s] ", buffer);
-  vfprintf(fp, fmt, args_file);
-  fputc('\n', fp);
+  int prefix_bytes = fprintf(fp, "[%s] ", buffer);
+  int msg_bytes = vfprintf(fp, fmt, args_file);
+  int nl_bytes = fputc('\n', fp) == EOF ? 0 : 1;
   fflush(fp);
   va_end(args_file);
+
+  if (prefix_bytes > 0)
+    g_log_file_bytes += (uint64_t)prefix_bytes;
+  if (msg_bytes > 0)
+    g_log_file_bytes += (uint64_t)msg_bytes;
+  g_log_file_bytes += (uint64_t)nl_bytes;
 }
 
 void log_debug(const char *fmt, ...) {
@@ -325,6 +362,7 @@ void sm_log_shutdown(void) {
     fclose(g_log_file);
     g_log_file = NULL;
   }
+  g_log_file_bytes = 0;
   pthread_mutex_unlock(&g_log_mutex);
 }
 

@@ -990,6 +990,10 @@
               <div class="panel console-wide"><h3 data-i18n="consoleCooling">Cooling</h3>
                 <label class="setting-row console-setting"><span data-i18n="fanTemperature">Fan target</span><select id="fanTemperature" form="settingsForm"><option value="0" data-i18n="systemControlled">System controlled</option></select></label>
               </div>
+              <div class="panel console-wide"><h3 data-i18n="consoleDaemon">ShadowMount+ service</h3>
+                <p class="subtle console-hint" data-i18n="shutdownDaemonHint">Stop the ShadowMount+ background payload on the console. You will need to launch the payload again to reconnect.</p>
+                <div class="settings-actions"><button class="btn danger" id="shutdownDaemon" type="button" data-i18n="shutdownDaemon">Stop ShadowMount+</button></div>
+              </div>
             </div>
           </section>
           <section class="console-pane" id="consoleLibrary" data-console-pane="library" hidden aria-labelledby="librarySettingsHeading">
@@ -1064,7 +1068,7 @@
 
   <footer class="control-bar" id="controlBar" hidden>
     <span><kbd class="pad-key cross" aria-hidden="true"></kbd> <span data-i18n="selectAction">Select</span></span>
-    <span><kbd class="pad-key circle" aria-hidden="true"></kbd> <span data-i18n="back">Back</span></span>
+    <span><kbd class="pad-key circle" aria-hidden="true"></kbd> <span id="circleActionLabel" data-i18n="exitCard">Exit</span></span>
     <span><kbd>↑ ↓ ← →</kbd> <span data-i18n="navigate">Navigate</span></span>
     <span class="control-note" data-i18n="controllerHint">D-pad / left stick · Enter / Esc</span>
   </footer>
@@ -1589,7 +1593,14 @@
           smbInvalid: "Enter a connection name and a path such as \\\\nas.home.loc\\homebrew. Names cannot contain /, \\, :, @, ?, # or %.",
           smbEnabled: "Active",
           smbDisabled: "Inactive",
-          smbEmpty: "No SMB connections yet."
+          smbEmpty: "No SMB connections yet.",
+          exitCard: "Exit",
+          consoleDaemon: "ShadowMount+ service",
+          shutdownDaemon: "Stop ShadowMount+",
+          shutdownDaemonHint: "Stop the ShadowMount+ background payload on the console. You will need to launch the payload again to reconnect.",
+          shutdownDaemonConfirm: "Stop ShadowMount+ on the console?\n\nYou will need to send the payload again to use the web interface or auto-mounter.",
+          shutdownDaemonAccepted: "ShadowMount+ is shutting down",
+          apiAuthPrompt: "Enter the ShadowMount+ API token:"
         },
         "ru-RU": {
           packageInstalled: "Установлено",
@@ -1898,7 +1909,14 @@
           smbInvalid: "Укажите название и путь вида \\\\nas.home.loc\\homebrew. В названии недопустимы /, \\, :, @, ?, # и %.",
           smbEnabled: "Активно",
           smbDisabled: "Неактивно",
-          smbEmpty: "SMB-подключений пока нет."
+          smbEmpty: "SMB-подключений пока нет.",
+          exitCard: "Выход",
+          consoleDaemon: "Служба ShadowMount+",
+          shutdownDaemon: "Остановить ShadowMount+",
+          shutdownDaemonHint: "Остановить фоновый payload ShadowMount+ на консоли. Для повторного подключения потребуется снова запустить payload.",
+          shutdownDaemonConfirm: "Остановить ShadowMount+ на консоли?\n\nЧтобы снова использовать веб-интерфейс или автомонтирование, потребуется заново отправить payload.",
+          shutdownDaemonAccepted: "ShadowMount+ завершает работу",
+          apiAuthPrompt: "Введите токен API ShadowMount+:"
         }
       };
       const translationKeys = ["pageTitle","connecting","checking","libraryControls","searchPlaceholder","libraryFilter","allGames","folders","images","language","calculateSize","refresh","scan","librarySummary","totalGames","mounted","library","loadingLibrary","storage","storageDescription","loading","dataOperations","gettingOperationStatus","operationProgress","size","files","speed","perSecond","time","cancel","manualDescription","add","settings","debugLog","quietMode","updateFakelibEmulators","autoUpdateAmpr","autoRemoveMissingGames","autoRemoveDelay","allowLanAccess","fanTemperature","systemControlled","saveSettings","settingsSaved","viewLog","viewKernelLog","debugLogTitle","kernelLogTitle","logBytes","scanPaths","scanPathsDescription","scanPathAdded","scanPathRemoved","invalidAbsolutePath","scanOptions","resetAttempts","resetAttemptsDescription","recentOperations","noOperations","gameInformation","close","coverAlt","unknown","folder","image","sourceUnavailable","details","connect","disconnect","nothingFound","libraryEmpty","shown","jobIdle","jobPreparing","jobMeasuring","jobDeleting","jobFinalizing","jobCompleted","jobFailed","jobCancelled","operationCopy","operationMove","operationDelete","operationUnpack","noActiveOperations","calculating","cancelling","operationCompleted","operationCompletedShort","operationCancelled","operationCancelledShort","statusError","operationError","unavailable","cancelRequested","storageNotFound","freeSpace","totalSpace","storageUsed","connected","disconnected","apiError","listEmpty","remove","manualAdded","manualExists","removeManualConfirm","manualRemoved","scanQueuedReset","scanQueued","scanStarted","mountedTitle","unmountedTitle","source","runtimePath","sizeError","installed","lastLaunch","mountReadOnly","mountReadWrite","copy","move","unpack","deleteSource","storageBusyHint","uninstall","loadingSource","storageBusy","copyDestination","moveDestination","unpackDestination","unpackDeleteConfirm","jobStarted","operationStarted","uninstallConfirm","uninstallAccepted","deleteConfirm","mountFakelib","fakelibNextLaunch","fakelibGloballyDisabled","fakelibSaved","uninstallPkgConfirm","scanDeferredGame","scanDeferredRuntime","scanDeferredSleep","sourceMissing","busyRestMode","busyGameActive","busyInstallPending","busyRuntimePrepared","busyScanner","busyRuntime","busyTitleUnmount","busyImageUnmount","busyUnpackMounted","busyStorage","busyStorageUnavailable","gameVersion","contentId","fakelibMode","fakelibFull","fakelibEmulators","fakelibDisabled","fakelibDefaultMode","fakelibDefault","ignoreGlobalFakelib","supportProject"];
@@ -3202,6 +3220,7 @@
         renderActivity();
         renderSmbConnections();
         renderPackageQueue();
+        if (typeof syncCircleHint === "function") syncCircleHint();
         if (persist) {
           try { localStorage.setItem("shadowmount.language", currentLanguage); } catch (_) { /* Keep the in-memory selection. */ }
         }
@@ -3276,10 +3295,33 @@
           ? t(operationErrorKeys[reason], { path }) : fallback;
       }
 
-      async function api(path, payload = {}) {
+      function getApiToken() {
+        try { return sessionStorage.getItem("shadowmount.apiToken") || ""; }
+        catch (_) { return ""; }
+      }
+
+      function setApiToken(token) {
+        try {
+          if (token) sessionStorage.setItem("shadowmount.apiToken", token);
+          else sessionStorage.removeItem("shadowmount.apiToken");
+        } catch (_) { /* Storage may be disabled. */ }
+      }
+
+      function withAuthHeaders(headers = {}) {
+        const token = getApiToken();
+        return token ? { ...headers, Authorization: `Bearer ${token}` } : headers;
+      }
+
+      function withAuthQuery(url) {
+        const token = getApiToken();
+        if (!token || !url || url.startsWith("blob:")) return url;
+        return `${url}${url.includes("?") ? "&" : "?"}auth=${encodeURIComponent(token)}`;
+      }
+
+      async function api(path, payload = {}, authRetried = false) {
         const response = await fetch(`${API}${path}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: withAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload),
           cache: "no-store"
         });
@@ -3289,6 +3331,14 @@
           state.consoleClock = { time: Number(localTime) * 1000, receivedAt: performance.now() };
         }
         const data = type.includes("application/json") ? await response.json() : null;
+        if (response.status === 401 && data && data.error_reason === "auth_required" && !authRetried) {
+          setApiToken("");
+          const entered = typeof window.prompt === "function" ? window.prompt(t("apiAuthPrompt")) : null;
+          if (entered && entered.trim()) {
+            setApiToken(entered.trim());
+            return api(path, payload, true);
+          }
+        }
         if (!response.ok || !data || data.status !== 0) {
           const reason = data && data.error ? data.error : `HTTP ${response.status}`;
           const error = new Error(reason);
@@ -3365,14 +3415,14 @@
             if (image.dataset.originalFallback) { image.remove(); return; }
             image.dataset.originalFallback = "true";
             image.removeAttribute("srcset");
-            image.src = game.icon_url.replace(/&size=thumb\b/, "");
+            image.src = withAuthQuery(game.icon_url.replace(/&size=thumb\b/, ""));
           });
           cover.append(image);
           image.loading = large ? "eager" : "lazy";
           const original = game.icon_url.replace(/&size=thumb\b/, "");
           const separator = original.includes("?") ? "&" : "?";
-          const card = `${original}${separator}size=card`;
-          const full = `${original}${separator}size=cover`;
+          const card = withAuthQuery(`${original}${separator}size=card`);
+          const full = withAuthQuery(`${original}${separator}size=cover`);
           image.sizes = large ? "(max-width: 540px) 160px, 232px" : "(max-width: 540px) calc(50vw - 37px), (max-width: 850px) calc(33.334vw - 51.334px), (max-width: 1250px) calc(25vw - 52px), (max-width: 1400px) calc(20vw - 53.6px), calc(16.667vw - 52px)";
           image.srcset = `${card} 256w, ${full} 512w`;
           image.src = card;
@@ -4112,89 +4162,6 @@
         state.logText = null;
         try {
           const result = await api(state.logRoute, { max_bytes: 262144 });
-          if (request !== state.logRequest) return;
-          state.logText = result.content || "";
-          $("logContent").textContent = state.logText;
-          $("logSubtitle").textContent = t("logBytes", {
-            shown: formatBytes(Number(result.returned_bytes)),
-            total: formatBytes(Number(result.total_bytes !== undefined
-              ? result.total_bytes : result.file_size))
-          });
-          $("logContent").scrollTop = $("logContent").scrollHeight;
-        } catch (error) {
-          if (request !== state.logRequest) return;
-          $("logContent").textContent = errorMessage(error);
-          $("logSubtitle").textContent = "";
-        } finally {
-          if (request === state.logRequest) {
-            $("refreshLog").disabled = false;
-            $("copyLog").disabled = !state.logText;
-          }
-        }
-      }
-
-      function copyLogLegacy(text) {
-        const source = node("textarea", "clipboard-source");
-        source.value = text;
-        source.readOnly = true;
-        source.tabIndex = -1;
-        source.setAttribute("aria-hidden", "true");
-        const previous = document.activeElement;
-        $("logModal").querySelector(".modal-card").append(source);
-        try {
-          source.focus({ preventScroll: true });
-          source.select();
-          source.setSelectionRange(0, text.length);
-          return document.execCommand("copy");
-        } finally {
-          source.remove();
-          if (previous && !$("logModal").hidden) focusControl(previous);
-        }
-      }
-
-      async function copyLog() {
-        const text = state.logText;
-        if (!text || $("copyLog").disabled) return;
-        $("copyLog").disabled = true;
-        try {
-          let copied = false;
-          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-            try { await navigator.clipboard.writeText(text); copied = true; }
-            catch (_) { /* HTTP and older browsers can use selection-based copying. */ }
-          }
-          if (!copied) copied = copyLogLegacy(text);
-          toast(t(copied ? "logCopied" : "clipboardUnavailable"), !copied);
-        } catch (_) {
-          toast(t("clipboardUnavailable"), true);
-        } finally {
-          $("copyLog").disabled = !state.logText;
-          if (!$("logModal").hidden && document.activeElement === document.body) focusControl($("copyLog"));
-        }
-      }
-
-      function showLog(route, titleKey, triggerId) {
-        state.logRoute = route;
-        state.logTitleKey = titleKey;
-        state.logTriggerId = triggerId;
-        $("logModal").hidden = false;
-        $("logTitle").textContent = t(titleKey);
-        $("logContent").textContent = t("loading");
-        $("refreshLog").focus();
-        refreshLog();
-      }
-
-      function showDebugLog() { showLog("/debug-log", "debugLogTitle", "viewLog"); }
-      function showKernelLog() { showLog("/kernel-log", "kernelLogTitle", "viewKernelLog"); }
-
-      function closeDebugLog() {
-        ++state.logRequest;
-        state.logText = null;
-        $("logModal").hidden = true;
-        $(state.logTriggerId).focus();
-      }
-
-      async function addManual(event) {
-        event.preventDefault();
         const input = $("manualPath");
         const path = input.value.trim();
         if (!path) return;
@@ -4974,6 +4941,7 @@
         window.scrollTo(0, 0);
         focusControl($({ library: "libraryTab", console: "consoleTab", packages: "packagesTab" }[view]));
         syncTabHistory();
+        syncCircleHint();
         if (view === "packages") { refreshPackages(); refreshStorage(); }
       }
 
@@ -5033,6 +5001,25 @@
         });
         sync();
         return sync;
+      }
+
+      function isAtCardRoot() {
+        return !activeDialog() && navigation.view === "library";
+      }
+
+      function syncCircleHint() {
+        const label = $("circleActionLabel");
+        if (!label) return;
+        const key = isAtCardRoot() ? "exitCard" : "back";
+        if (label.dataset) label.dataset.i18n = key;
+        if (typeof t === "function") label.textContent = t(key);
+      }
+
+      function exitCard() {
+        try { if (typeof window.close === "function") window.close(); } catch (_) {}
+        if (playStationBrowser && history && typeof history.back === "function") {
+          try { history.back(); } catch (_) {}
+        }
       }
 
       function navigate(direction) {
@@ -5276,7 +5263,7 @@
         placeholder.append(shape);
         cover.append(placeholder);
         const iconUrl = entry.icon_url || (entry.has_icon
-          ? `/api/v1/packages/icon?${entry.source_type === "folder" ? "source_type=folder&" : ""}path=${encodeURIComponent(entry.path)}&v=${encodeURIComponent(entry.icon_revision || "")}` : "");
+          ? withAuthQuery(`/api/v1/packages/icon?${entry.source_type === "folder" ? "source_type=folder&" : ""}path=${encodeURIComponent(entry.path)}&v=${encodeURIComponent(entry.icon_revision || "")}`) : "");
         if (iconUrl) {
           const image = document.createElement("img");
           image.alt = ""; image.loading = "lazy"; image.decoding = "async";
@@ -5683,7 +5670,7 @@
         while (state.browserStream === session) {
           try {
             const response = await fetch(`${API}/packages/stream/request`, { ...options,
-              headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: session.token, client }) });
+              headers: withAuthHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ token: session.token, client }) });
             if ([404, 410].includes(response.status)) { stopBrowserStream(session); return; }
             if (!response.ok) throw new Error(t("packageStreamLost"));
             const range = await response.json();
@@ -5700,7 +5687,7 @@
               throw new Error(t("packageStreamLost"));
             const body = await session.file.slice(range.offset, range.offset + range.size).arrayBuffer();
             const chunk = await fetch(`${API}/packages/stream/chunk?token=${encodeURIComponent(session.token)}&id=${range.id}`,
-              { ...options, headers: { "Content-Type": "application/octet-stream" }, body });
+              { ...options, headers: withAuthHeaders({ "Content-Type": "application/octet-stream" }), body });
             if ([404, 410].includes(chunk.status)) { stopBrowserStream(session); return; }
             if (chunk.status === 409) { failures = 0; continue; }
             if (!chunk.ok || (await chunk.json()).status !== 0) throw new Error(t("packageStreamLost"));
@@ -5897,6 +5884,7 @@
       function syncDialogFocus() {
         const dialog = activeDialog();
         syncTabHistory();
+        syncCircleHint();
         if (playStationBrowser) {
           if (dialog) dialog.inert = false;
           else {
@@ -5949,7 +5937,7 @@
         }
         if (key === "Escape" || key === "BrowserBack") {
           // Circle closes the PS5 browser card when the page leaves it unhandled.
-          if (playStationBrowser && !dialog && navigation.view === "library") return;
+          if (playStationBrowser && isAtCardRoot()) return;
           event.preventDefault();
           goBack();
           return;
@@ -6006,9 +5994,9 @@
         let command = "";
         if (pressed(4) && !pressed(5)) command = "previousTab";
         else if (pressed(5) && !pressed(4)) command = "nextTab";
+        else if (pressed(1)) command = "back";
         else if (!playStationBrowser) {
-          if (pressed(1)) command = "back";
-          else if (pressed(0)) command = "accept";
+          if (pressed(0)) command = "accept";
           else if (pressed(12) || pad.axes[1] < -.55) command = "up";
           else if (pressed(13) || pad.axes[1] > .55) command = "down";
           else if (pressed(14) || pad.axes[0] < -.55) command = "left";
@@ -6019,7 +6007,10 @@
         if (command && (changed || (repeatable && now >= navigation.padRepeatAt))) {
           if (now - navigation.keyboardAt > 100) {
             if (command === "previousTab" || command === "nextTab") switchMainTab(command === "previousTab" ? -1 : 1, "gamepad");
-            else if (command === "back") goBack();
+            else if (command === "back") {
+              if (isAtCardRoot()) exitCard();
+              else goBack();
+            }
             else if (command === "accept") {
               const target = document.activeElement;
               if (now - navigation.activatedAt >= 150) {
@@ -6238,7 +6229,23 @@
       $("smbPath").addEventListener("change", () => { $("smbPath").value = normalizeSmbSharePath($("smbPath").value); });
       $("smbGuestAccess").addEventListener("change", syncSmbAuthControls);
       $("smbClearPassword").addEventListener("change", syncSmbAuthControls);
+      $("shutdownDaemon").addEventListener("click", async () => {
+        const button = $("shutdownDaemon");
+        if (button.disabled) return;
+        const confirmed = await confirmAction(t("shutdownDaemonConfirm"));
+        if (!confirmed) return;
+        button.disabled = true;
+        try {
+          await api("/shutdown", { confirm: true });
+          setConnection("disconnected", "disconnected");
+          toast(t("shutdownDaemonAccepted"));
+        } catch (error) {
+          button.disabled = false;
+          toast(errorMessage(error), true);
+        }
+      });
       applyLanguage(currentLanguage);
+      syncCircleHint();
       Promise.all([refreshAll(), refreshManual(), refreshSettings(), refreshStorageJob(), refreshSmbConnections()]);
     })();
   </script>

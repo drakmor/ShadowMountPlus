@@ -32,6 +32,13 @@ const context = {
 const catalog = section("const translations =", "const byteUnits =");
 const labels = vm.runInNewContext(catalog + "\nObject.values(translations)");
 assert(labels.every(locale => locale.librarySort && locale.sortDefault));
+const fullTranslations = vm.runInNewContext(catalog + "\ntranslations");
+for (const locale of ["en-US", "ru-RU"]) {
+  for (const key of ["exitCard", "consoleDaemon", "shutdownDaemon", "shutdownDaemonHint", "shutdownDaemonConfirm", "shutdownDaemonAccepted", "apiAuthPrompt"]) {
+    assert(fullTranslations[locale][key], `missing ${locale}.${key}`);
+  }
+}
+assert(source.includes('api("/shutdown", { confirm: true })'));
 const setup = section("const librarySort =", '$("language").addEventListener');
 vm.runInNewContext(setup, context);
 const filtered = vm.runInNewContext(section("function filteredGames()", "function renderGames()") + "\nfilteredGames", context);
@@ -54,11 +61,12 @@ console.log("Library sorting, filtering, translations and persistence passed");
 
 function testTabNavigation() {
   const entries = [null], tasks = [];
-  let index = 0, onPop, time = 500;
+  let index = 0, onPop, time = 500, closedCount = 0, backCount = 0;
   const history = {
     get state() { return entries[index]; },
     replaceState(state) { entries[index] = state; },
     pushState(state) { entries.splice(++index, Infinity, state); },
+    back() { ++backCount; },
     go(delta) {
       tasks.push(() => {
         assert(index + delta >= 0 && index + delta < entries.length);
@@ -76,13 +84,15 @@ function testTabNavigation() {
   const navigation = { view: "library", keyboardAt: 0 };
   const elements = {};
   const element = id => elements[id] ??= {
-    hidden: true, classList: { toggle() {} }, setAttribute() {}, querySelectorAll: () => []
+    hidden: true, dataset: {}, textContent: "",
+    classList: { toggle() {} }, setAttribute() {}, querySelectorAll: () => []
   };
   const modal = element("modal");
   const pad = { connected: true, mapping: "standard", buttons: [] };
   const ui = {
     history, navigation, playStationBrowser: true, performance: { now: () => time },
-    window: { addEventListener(type, cb) { if (type === "popstate") onPop = cb; }, scrollTo() {} },
+    t: key => key,
+    window: { addEventListener(type, cb) { if (type === "popstate") onPop = cb; }, scrollTo() {}, close() { ++closedCount; } },
     document: { activeElement: { tagName: "BUTTON" }, querySelector: element },
     navigator: { getGamepads: () => [pad] }, requestAnimationFrame: () => 1,
     $: element, activeDialog: () => modal.hidden ? null : modal,
@@ -92,7 +102,7 @@ function testTabNavigation() {
     section("function goBack(", "function syncDialogFocus(") +
     section("function handleNavigationKey(", "function startGamepad(") +
     section("function isNativeEditor(", "function activateNativeEditor(") +
-    "const syncTabHistory = initializeTabHistory();";
+    "const syncTabHistory = initializeTabHistory(); syncCircleHint();";
   vm.runInNewContext(program, ui);
   const key = value => {
     time += 250;
@@ -140,8 +150,17 @@ function testTabNavigation() {
   assert(key("Escape"));
   assert.equal(index, 0);
   assert.equal(navigation.view, "library");
+  assert.equal(element("circleActionLabel").dataset.i18n, "exitCard");
+  pad.buttons[5] = { pressed: false };
+  pad.buttons[1] = { pressed: true };
+  ui.pollGamepad(time + 250);
+  assert.equal(closedCount, 1);
+  assert.equal(backCount, 1);
+  ui.switchView("packages");
+  flush();
+  assert.equal(element("circleActionLabel").dataset.i18n, "back");
   vm.runInNewContext(program, { ...ui, playStationBrowser: false, history: null });
-  console.log("PS5 tab history, shoulder buttons, Circle and dialog navigation passed");
+  console.log("PS5 tab history, shoulder buttons, Circle exit and dialog navigation passed");
 }
 
 testTabNavigation();

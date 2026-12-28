@@ -141,6 +141,7 @@ typedef struct {
 
 typedef struct runtime_config {
   bool api_enabled;
+  bool api_allow_cors;
   bool debug_enabled;
   bool quiet_mode;
   bool library_sync_notification;
@@ -156,10 +157,12 @@ typedef struct runtime_config {
   bool update_emulators_enabled;
   bool auto_update_ampr_enabled;
   char api_bind_address[MAX_API_BIND_ADDRESS];
+  char api_auth_token[MAX_API_AUTH_TOKEN];
   uint32_t api_port;
   char global_fakelib_path[MAX_PATH];
   char emulators_path[MAX_PATH];
   char ampr_update_url[MAX_PATH];
+  char ampr_sha256[MAX_AMPR_SHA256];
   sm_fakelib_mode_t fakelib_default_mode;
   uint32_t fakelib_rule_count;
   sm_fakelib_rule_t fakelib_rules[MAX_FAKELIB_EXCLUDE_RULES];

@@ -17,6 +17,50 @@ permissions:
   contents: read
 
 jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Payload
+        uses: actions/checkout@v4
+
+      - name: Install host test dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y \
+            build-essential \
+            libjson-c-dev \
+            nodejs \
+            pkg-config \
+            python3 \
+            python3-capstone \
+            python3-yaml
+
+      - name: Validate localization and ShellCore trampolines
+        run: |
+          python3 tools/verify_l10n.py
+          python3 tools/verify_shellcore_trampolines.py
+
+      - name: Run web library tests
+        run: node tests/test_web_library.js
+
+      - name: Run C host regression tests
+        run: |
+          python3 tools/test_runtime_config.py --sanitize
+          python3 tools/test_shellcore.py --sanitize
+          python3 tools/test_shellcore_launch.py --sanitize
+          python3 tools/test_scan_permissions.py
+          python3 tools/test_exec_permissions.py
+          python3 tools/test_sandbox_cleanup.py
+          python3 tools/test_fakelib_cache.py
+          python3 tools/test_pkg_install.py
+          python3 tools/test_storage_paths.py
+          python3 tools/test_log.py --sanitize
+
+      - name: Check API tools and manifest
+        run: |
+          python3 -m py_compile tools/api_test.py
+          python3 -c 'import pathlib, yaml; yaml.safe_load(pathlib.Path("docs/openapi.yaml").read_text(encoding="utf-8"))'
+
   build:
     outputs:
       archive_name: ${{ steps.package.outputs.archive_name }}
@@ -74,17 +118,40 @@ jobs:
           LocalFileSigLevel = Optional
           EOF
 
+      - name: Identify pacbrew-repo revision
+        id: pacbrew_rev
+        run: echo "sha=$(git -C pacbrew-repo rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pacbrew-repo packages
+        id: pacbrew_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pacbrew-pkgs
+          key: pacbrew-${{ runner.os }}-${{ steps.pacbrew_rev.outputs.sha }}
+
       - name: Build PS5 payload SDK
         working-directory: pacbrew-repo/sdk
         run: |
-          makepkg -c -f
-          sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          mkdir -p ~/.cache/pacbrew-pkgs/sdk
+          if ls ~/.cache/pacbrew-pkgs/sdk/ps5-payload-*.pkg.tar.gz >/dev/null 2>&1; then
+            sudo pacman --noconfirm -U ~/.cache/pacbrew-pkgs/sdk/ps5-payload-*.pkg.tar.gz
+          else
+            makepkg -c -f
+            cp ./ps5-payload-*.pkg.tar.gz ~/.cache/pacbrew-pkgs/sdk/
+            sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          fi
 
       - name: Build PS5 openlibm package
         working-directory: pacbrew-repo/openlibm
         run: |
-          makepkg -c -f
-          sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          mkdir -p ~/.cache/pacbrew-pkgs/openlibm
+          if ls ~/.cache/pacbrew-pkgs/openlibm/ps5-payload-*.pkg.tar.gz >/dev/null 2>&1; then
+            sudo pacman --noconfirm -U ~/.cache/pacbrew-pkgs/openlibm/ps5-payload-*.pkg.tar.gz
+          else
+            makepkg -c -f
+            cp ./ps5-payload-*.pkg.tar.gz ~/.cache/pacbrew-pkgs/openlibm/
+            sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          fi
 
       - name: Build patched PS5 json-c
         run: |
@@ -101,38 +168,74 @@ jobs:
       - name: Build PS5 zlib package
         working-directory: pacbrew-repo/zlib
         run: |
-          makepkg -c -f
-          sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          mkdir -p ~/.cache/pacbrew-pkgs/zlib
+          if ls ~/.cache/pacbrew-pkgs/zlib/ps5-payload-*.pkg.tar.gz >/dev/null 2>&1; then
+            sudo pacman --noconfirm -U ~/.cache/pacbrew-pkgs/zlib/ps5-payload-*.pkg.tar.gz
+          else
+            makepkg -c -f
+            cp ./ps5-payload-*.pkg.tar.gz ~/.cache/pacbrew-pkgs/zlib/
+            sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          fi
 
       - name: Build PS5 libpng package
         working-directory: pacbrew-repo/libpng
         run: |
-          makepkg -c -f
-          sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          mkdir -p ~/.cache/pacbrew-pkgs/libpng
+          if ls ~/.cache/pacbrew-pkgs/libpng/ps5-payload-*.pkg.tar.gz >/dev/null 2>&1; then
+            sudo pacman --noconfirm -U ~/.cache/pacbrew-pkgs/libpng/ps5-payload-*.pkg.tar.gz
+          else
+            makepkg -c -f
+            cp ./ps5-payload-*.pkg.tar.gz ~/.cache/pacbrew-pkgs/libpng/
+            sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          fi
 
       - name: Build PS5 libmicrohttpd package
         working-directory: pacbrew-repo/libmicrohttpd
         run: |
-          makepkg -c -f
-          sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          mkdir -p ~/.cache/pacbrew-pkgs/libmicrohttpd
+          if ls ~/.cache/pacbrew-pkgs/libmicrohttpd/ps5-payload-*.pkg.tar.gz >/dev/null 2>&1; then
+            sudo pacman --noconfirm -U ~/.cache/pacbrew-pkgs/libmicrohttpd/ps5-payload-*.pkg.tar.gz
+          else
+            makepkg -c -f
+            cp ./ps5-payload-*.pkg.tar.gz ~/.cache/pacbrew-pkgs/libmicrohttpd/
+            sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          fi
 
       - name: Build PS5 libjpeg-turbo package
         working-directory: pacbrew-repo/libjpeg-turbo
         run: |
-          makepkg -c -f
-          sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          mkdir -p ~/.cache/pacbrew-pkgs/libjpeg-turbo
+          if ls ~/.cache/pacbrew-pkgs/libjpeg-turbo/ps5-payload-*.pkg.tar.gz >/dev/null 2>&1; then
+            sudo pacman --noconfirm -U ~/.cache/pacbrew-pkgs/libjpeg-turbo/ps5-payload-*.pkg.tar.gz
+          else
+            makepkg -c -f
+            cp ./ps5-payload-*.pkg.tar.gz ~/.cache/pacbrew-pkgs/libjpeg-turbo/
+            sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          fi
 
       - name: Build PS5 sqlite package
         working-directory: pacbrew-repo/sqlite
         run: |
-          makepkg -c -f
-          sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          mkdir -p ~/.cache/pacbrew-pkgs/sqlite
+          if ls ~/.cache/pacbrew-pkgs/sqlite/ps5-payload-*.pkg.tar.gz >/dev/null 2>&1; then
+            sudo pacman --noconfirm -U ~/.cache/pacbrew-pkgs/sqlite/ps5-payload-*.pkg.tar.gz
+          else
+            makepkg -c -f
+            cp ./ps5-payload-*.pkg.tar.gz ~/.cache/pacbrew-pkgs/sqlite/
+            sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          fi
 
       - name: Build PS5 libsmb2 package
         working-directory: pacbrew-repo/libsmb2
         run: |
-          makepkg -c -f
-          sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          mkdir -p ~/.cache/pacbrew-pkgs/libsmb2
+          if ls ~/.cache/pacbrew-pkgs/libsmb2/ps5-payload-*.pkg.tar.gz >/dev/null 2>&1; then
+            sudo pacman --noconfirm -U ~/.cache/pacbrew-pkgs/libsmb2/ps5-payload-*.pkg.tar.gz
+          else
+            makepkg -c -f
+            cp ./ps5-payload-*.pkg.tar.gz ~/.cache/pacbrew-pkgs/libsmb2/
+            sudo pacman --noconfirm -U ./ps5-payload-*.pkg.tar.gz
+          fi
           test -f /opt/ps5-payload-sdk/target/user/homebrew/include/smb2/smb2.h
           test -f /opt/ps5-payload-sdk/target/user/homebrew/include/smb2/libsmb2-raw.h
           test -s /opt/ps5-payload-sdk/target/user/homebrew/lib/libsmb2.a
@@ -182,7 +285,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [build, host-tests]
     permissions:
       contents: write
     if: startsWith(github.ref, 'refs/tags/')

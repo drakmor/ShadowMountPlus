@@ -15,10 +15,21 @@ static sqlite3 *g_app_db;
 
 #define APP_DB_API_BUSY_TIMEOUT_MS 250
 
+struct AppDbFileStamp {
+  bool valid;
+  int64_t mtime_sec;
+  int64_t mtime_nsec;
+  uint64_t size;
+  bool wal_present;
+  int64_t wal_mtime_sec;
+  int64_t wal_mtime_nsec;
+  uint64_t wal_size;
+};
+
 struct AppDbTitleCache {
   struct AppDbTitleList list;
   uint64_t revision;
-  time_t mtime;
+  struct AppDbFileStamp stamp;
   bool ready;
 };
 
@@ -59,7 +70,7 @@ void free_app_db_title_list(struct AppDbTitleList *list) {
 static void invalidate_app_db_title_cache_entry(
     struct AppDbTitleCache *cache) {
   cache->ready = false;
-  cache->mtime = 0;
+  memset(&cache->stamp, 0, sizeof(cache->stamp));
   ++cache->revision;
 }
 
@@ -483,13 +494,47 @@ static bool copy_app_db_title_list(struct AppDbTitleList *dst,
 
 typedef bool (*load_app_db_title_list_fn)(struct AppDbTitleList *list);
 
+static void read_app_db_stamp(struct AppDbFileStamp *out) {
+  memset(out, 0, sizeof(*out));
+  struct stat st;
+  if (stat(APP_DB_PATH, &st) != 0)
+    return;
+  out->valid = true;
+  out->mtime_sec = (int64_t)st.st_mtim.tv_sec;
+  out->mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+  out->size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+
+  struct stat wal_st;
+  if (stat(APP_DB_PATH "-wal", &wal_st) == 0) {
+    out->wal_present = true;
+    out->wal_mtime_sec = (int64_t)wal_st.st_mtim.tv_sec;
+    out->wal_mtime_nsec = (int64_t)wal_st.st_mtim.tv_nsec;
+    out->wal_size = wal_st.st_size > 0 ? (uint64_t)wal_st.st_size : 0;
+  } else if (errno != ENOENT) {
+    out->valid = false;
+  }
+}
+
+static bool app_db_stamps_equal(const struct AppDbFileStamp *a,
+                                const struct AppDbFileStamp *b) {
+  return a->valid && b->valid &&
+         a->mtime_sec == b->mtime_sec &&
+         a->mtime_nsec == b->mtime_nsec &&
+         a->size == b->size &&
+         a->wal_present == b->wal_present &&
+         (!a->wal_present ||
+          (a->wal_mtime_sec == b->wal_mtime_sec &&
+           a->wal_mtime_nsec == b->wal_mtime_nsec &&
+           a->wal_size == b->wal_size));
+}
+
 static bool get_cached_app_db_title_list(
     struct AppDbTitleList *list_out, struct AppDbTitleCache *cache,
     load_app_db_title_list_fn load_fn) {
   free_app_db_title_list(list_out);
 
-  struct stat st;
-  int app_db_stat_rc = stat(APP_DB_PATH, &st);
+  struct AppDbFileStamp stamp;
+  read_app_db_stamp(&stamp);
 
   // ShellCore can keep app.db busy for several five-second timeout windows
   // immediately after WORKING. The pre-suspend snapshot is sufficient for
@@ -497,8 +542,8 @@ static bool get_cached_app_db_title_list(
   pthread_mutex_lock(&g_app_db_cache_mutex);
   bool cache_is_current =
       cache->ready &&
-      (runtime_resume_grace_active() || app_db_stat_rc != 0 ||
-       cache->mtime == st.st_mtime);
+      (runtime_resume_grace_active() || !stamp.valid ||
+       app_db_stamps_equal(&cache->stamp, &stamp));
   if (cache_is_current) {
     bool copied = copy_app_db_title_list(list_out, &cache->list);
     pthread_mutex_unlock(&g_app_db_cache_mutex);
@@ -508,18 +553,18 @@ static bool get_cached_app_db_title_list(
   pthread_mutex_unlock(&g_app_db_cache_mutex);
 
   struct AppDbTitleList fresh = {0};
-  bool loaded = app_db_stat_rc == 0 && load_fn(&fresh);
-  struct stat verified_st;
-  bool source_unchanged =
-      loaded && stat(APP_DB_PATH, &verified_st) == 0 &&
-      verified_st.st_mtime == st.st_mtime;
+  bool loaded = stamp.valid && load_fn(&fresh);
+  struct AppDbFileStamp verified_stamp;
+  if (loaded)
+    read_app_db_stamp(&verified_stamp);
+  bool source_unchanged = loaded && app_db_stamps_equal(&stamp, &verified_stamp);
 
   pthread_mutex_lock(&g_app_db_cache_mutex);
   if (source_unchanged && cache->revision == revision) {
     free_app_db_title_list(&cache->list);
     cache->list = fresh;
     memset(&fresh, 0, sizeof(fresh));
-    cache->mtime = st.st_mtime;
+    cache->stamp = stamp;
     cache->ready = true;
     ++cache->revision;
   }

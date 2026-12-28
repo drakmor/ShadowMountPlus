@@ -89,7 +89,7 @@ static bool update_manual_list(const char *path, bool add, const char *replaceme
   }
 
   pthread_mutex_lock(&g_manual_list_mutex);
-  mkdir(LOG_DIR, 0777);
+  mkdir(LOG_DIR, 0755);
 
   FILE *in = fopen(MANUAL_LIST_FILE, "r");
   if (!in && errno != ENOENT) {
@@ -344,7 +344,7 @@ static int load_manual_status(void) {
 }
 
 static bool write_manual_status(int entry_count) {
-  mkdir(LOG_DIR, 0777);
+  mkdir(LOG_DIR, 0755);
 
   char tmp_path[MAX_PATH];
   snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", MANUAL_STATUS_FILE);

@@ -694,7 +694,8 @@ static void repair_game_executables_for_source(const char *path) {
     size_t prefix = (size_t)(source_name - file->path);
     memcpy(target, file->path, prefix);
     memcpy(target + prefix, name, stem_length);
-    strcpy(target + prefix + stem_length, source_ext);
+    strlcpy(target + prefix + stem_length, source_ext,
+            sizeof(target) - prefix - stem_length);
     lowercase_sce_sys_name(target + prefix + stem_length);
     if (!strcmp(target, file->path))
       continue;

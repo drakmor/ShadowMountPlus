@@ -346,7 +346,7 @@ struct dirent *sm_vfs_readdir(sm_vfs_dir_t *dir) {
     return NULL;
   }
   memset(&dir->entry, 0, sizeof(dir->entry));
-  strcpy(dir->entry.d_name, dir->last->name);
+  strlcpy(dir->entry.d_name, dir->last->name, sizeof(dir->entry.d_name));
   dir->entry.d_ino = dir->last->st.smb2_ino;
   dir->entry.d_type = dir->last->st.smb2_type == SMB2_TYPE_DIRECTORY ? DT_DIR : DT_REG;
   sm_smb_unlock();
@@ -933,7 +933,8 @@ char *sm_vfs_realpath(const char *path, char *out) {
   struct stat st;
   if (sm_vfs_stat(address.path, &st)) return NULL;
   if (!out) return strdup(address.path);
-  strcpy(out, address.path);
+  /* Caller must provide a buffer of at least MAX_PATH bytes (matching realpath/PATH_MAX). */
+  strlcpy(out, address.path, MAX_PATH);
   return out;
 }
 int sm_vfs_fdatasync(int fd) {

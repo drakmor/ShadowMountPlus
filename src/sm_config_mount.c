@@ -182,6 +182,9 @@ static void init_runtime_config_defaults(runtime_config_state_t *state) {
   state->cfg.global_fakelib_game_priority = true;
   state->cfg.update_emulators_enabled = true;
   state->cfg.auto_update_ampr_enabled = false;
+  state->cfg.api_allow_cors = false;
+  state->cfg.api_auth_token[0] = '\0';
+  state->cfg.ampr_sha256[0] = '\0';
   (void)strlcpy(state->cfg.api_bind_address, SM_API_DEFAULT_BIND_ADDRESS,
                 sizeof(state->cfg.api_bind_address));
   state->cfg.api_port = SM_API_DEFAULT_PORT;
@@ -271,6 +274,7 @@ sm_config_options_t sm_config_options(void) {
   const runtime_config_t *cfg = &g_runtime_state.cfg;
   sm_config_options_t options = {
       .api_enabled = cfg->api_enabled,
+      .api_allow_cors = cfg->api_allow_cors,
       .debug_enabled = cfg->debug_enabled,
       .quiet_mode = cfg->quiet_mode,
       .mount_read_only = cfg->mount_read_only,
@@ -305,6 +309,16 @@ sm_config_options_t sm_config_options(void) {
   return options;
 }
 
+bool sm_config_api_auth_token(char out[MAX_API_AUTH_TOKEN]) {
+  ensure_runtime_config_ready();
+  pthread_mutex_lock(&g_runtime_state_mutex);
+  size_t len = strlen(g_runtime_state.cfg.api_auth_token);
+  if (out)
+    strlcpy(out, g_runtime_state.cfg.api_auth_token, MAX_API_AUTH_TOKEN);
+  pthread_mutex_unlock(&g_runtime_state_mutex);
+  return len > 0;
+}
+
 bool sm_config_ampr_settings(char url[MAX_PATH], char emulators_path[MAX_PATH]) {
   ensure_runtime_config_ready();
   pthread_mutex_lock(&g_runtime_state_mutex);
@@ -313,6 +327,16 @@ bool sm_config_ampr_settings(char url[MAX_PATH], char emulators_path[MAX_PATH]) 
   strlcpy(emulators_path, g_runtime_state.cfg.emulators_path, MAX_PATH);
   pthread_mutex_unlock(&g_runtime_state_mutex);
   return enabled;
+}
+
+bool sm_config_ampr_sha256(char out[MAX_AMPR_SHA256]) {
+  ensure_runtime_config_ready();
+  pthread_mutex_lock(&g_runtime_state_mutex);
+  size_t len = strlen(g_runtime_state.cfg.ampr_sha256);
+  if (out)
+    strlcpy(out, g_runtime_state.cfg.ampr_sha256, MAX_AMPR_SHA256);
+  pthread_mutex_unlock(&g_runtime_state_mutex);
+  return len > 0;
 }
 
 bool sm_config_debug_enabled(void) {
@@ -623,8 +647,6 @@ static bool normalize_http_url_value(const char *value, char out[MAX_PATH]) {
   const char *authority = NULL;
   if (strncasecmp(trimmed, "https://", 8) == 0)
     authority = trimmed + 8;
-  else if (strncasecmp(trimmed, "http://", 7) == 0)
-    authority = trimmed + 7;
   else
     return false;
   if (*authority == '\0' || *authority == '/' || *authority == '?' ||
@@ -1056,6 +1078,35 @@ static config_load_status_t parse_runtime_config_state(runtime_config_state_t *s
       continue;
     }
 
+    if (strcasecmp(key, "api_allow_cors") == 0) {
+      if (!parse_bool_ini(value, &bval)) {
+        invalid = true;
+        log_debug("  [CFG] invalid bool at line %d: %s=%s", line_no, key,
+                  value);
+        continue;
+      }
+      state->cfg.api_allow_cors = bval;
+      continue;
+    }
+
+    if (strcasecmp(key, "api_auth_token") == 0) {
+      size_t len = strlen(value);
+      bool bad = len >= sizeof(state->cfg.api_auth_token);
+      for (size_t i = 0; !bad && i < len; ++i) {
+        unsigned char ch = (unsigned char)value[i];
+        if (ch < 32u || ch == 127u)
+          bad = true;
+      }
+      if (bad) {
+        invalid = true;
+        log_debug("  [CFG] invalid api_auth_token at line %d", line_no);
+        continue;
+      }
+      (void)strlcpy(state->cfg.api_auth_token, value,
+                    sizeof(state->cfg.api_auth_token));
+      continue;
+    }
+
     if (strcasecmp(key, "mount_read_only") == 0 ||
         strcasecmp(key, "read_only") == 0) {
       if (!parse_bool_ini(value, &bval)) {
@@ -1276,12 +1327,35 @@ static config_load_status_t parse_runtime_config_state(runtime_config_state_t *s
       if (!normalize_http_url_value(value, url)) {
         invalid = true;
         log_debug("  [CFG] invalid AMPR update URL at line %d: %s=%s "
-                  "(HTTP or HTTPS required)",
+                  "(HTTPS required)",
                   line_no, key, value);
         continue;
       }
       (void)strlcpy(state->cfg.ampr_update_url, url,
                     sizeof(state->cfg.ampr_update_url));
+      continue;
+    }
+
+    if (strcasecmp(key, "ampr_sha256") == 0) {
+      size_t len = strlen(value);
+      if (len == 0) {
+        state->cfg.ampr_sha256[0] = '\0';
+        continue;
+      }
+      bool bad = len != 64u;
+      for (size_t i = 0; !bad && i < len; ++i) {
+        if (!isxdigit((unsigned char)value[i]))
+          bad = true;
+      }
+      if (bad) {
+        invalid = true;
+        log_debug("  [CFG] invalid ampr_sha256 at line %d "
+                  "(expected 64 hex characters)", line_no);
+        continue;
+      }
+      for (size_t i = 0; i < len; ++i)
+        state->cfg.ampr_sha256[i] = (char)tolower((unsigned char)value[i]);
+      state->cfg.ampr_sha256[len] = '\0';
       continue;
     }
 
@@ -1452,7 +1526,7 @@ static config_load_status_t parse_runtime_config_state(runtime_config_state_t *s
             "persistent_image_mounts=%d app_install_all=%d "
             "auto_remove_missing_games=%d "
             "auto_remove_games_with_dlc=%d auto_remove_missing_delay_s=%u "
-            "api=%s:%u scan_depth=%u "
+            "api=%s:%u allow_cors=%d auth_token=%s scan_depth=%u "
             "backport_fakelib=%d "
             "fakelib_default_mode=%s fakelib_rules=%u "
             "global_fakelib=%d global_fakelib_priority=%s "
@@ -1476,6 +1550,8 @@ static config_load_status_t parse_runtime_config_state(runtime_config_state_t *s
             state->cfg.auto_remove_games_with_dlc ? 1 : 0,
             state->cfg.auto_remove_missing_delay_seconds,
             state->cfg.api_bind_address, state->cfg.api_port,
+            state->cfg.api_allow_cors ? 1 : 0,
+            state->cfg.api_auth_token[0] ? "set" : "unset",
             state->cfg.scan_depth,
             state->cfg.backport_fakelib_enabled ? 1 : 0,
             sm_config_fakelib_mode_name(state->cfg.fakelib_default_mode),

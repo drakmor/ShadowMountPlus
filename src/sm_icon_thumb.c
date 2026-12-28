@@ -15,9 +15,9 @@
 static unsigned int g_icon_temp_serial;
 
 static bool ensure_icon_cache_directory(void) {
-  if (mkdir(LOG_DIR, 0777) != 0 && errno != EEXIST)
+  if (mkdir(LOG_DIR, 0755) != 0 && errno != EEXIST)
     return false;
-  return mkdir(ICON_CACHE_DIR, 0777) == 0 || errno == EEXIST;
+  return mkdir(ICON_CACHE_DIR, 0755) == 0 || errno == EEXIST;
 }
 
 uint64_t sm_icon_source_fingerprint(const char *source_path,

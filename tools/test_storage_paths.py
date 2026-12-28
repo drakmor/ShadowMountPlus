@@ -32,7 +32,7 @@ def main():
             "is_under_image_mount_base", "path_matches_root_or_child",
             "find_usb_storage_root", "is_usb_storage_path", "usb_storage_root_mounted"])
         helpers += "\n" + functions(root, "src/sm_game_lifecycle.c", ["title_is_usb_backed"])
-        helpers += "\n" + functions(root, "src/sm_api_service.c", ["destination_is_managed"])
+        helpers += "\n" + functions(root, "src/sm_api_files.c", ["destination_is_managed"])
         (build / "storage_path_helpers.inc").write_text(helpers, encoding="utf-8")
         binary = build / "storage_paths"
         command = shlex.split(os.environ.get("CC", "cc")) + [
