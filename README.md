@@ -74,7 +74,7 @@ http://<PS5_IP>:10101
 
 `10101` is the default port; it can be changed under `[api]` in `config.ini`. See [Web interface: library and installation](#web-interface-library-and-installation) for the available actions. **API access defaults to same-origin requests with no authentication:** use a trusted LAN only, never expose it directly to the internet, and optionally set `[api] auth_token` to require Bearer authentication (leave `[api] allow_cors = off` unless cross-origin browser access is explicitly needed).
 
-On the PlayStation 5 browser, use **`L1` / `R1`** to switch tabs, **Circle (`O`)** to go back from dialogs or other tabs, and **Circle (`O`)** on the **Library** tab root to **Exit** the ShadowMount+ card. The footer hint dynamically switches between **Back** and **Exit**. To stop the background payload itself, open **Settings → System → Stop ShadowMount+** and confirm (or send `POST /api/v1/shutdown` with `{"confirm": true}`).
+On the PlayStation 5 browser, use **`L1` / `R1`** to switch tabs, **Circle (`O`)** to go back from dialogs or other tabs, **Circle (`O`)** on the **Library** tab root to **Exit** the ShadowMount+ card, and **Square (`□`)** (or **Settings → System → Stop ShadowMount+**) to confirm and stop the background payload (`POST /api/v1/shutdown` with `{"confirm": true}`). The footer hint dynamically switches between **Back** and **Exit** alongside the **Square (`□`)** stop hint.
 
 ## Supported game formats
 

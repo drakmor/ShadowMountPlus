@@ -1,5 +1,9 @@
 # ShadowMountPlus (popking159 fork) — Release Changelog
 
+## Unreleased (1.7beta17)
+
+- **Stop ShadowMount+ with Square (`□`):** Added a Square (`□`) controller shortcut and footer hint to trigger the stop-daemon confirmation dialog from the web UI (suppressed while a dialog or text editor is open). Shares `requestDaemonShutdown()` with the **Settings → System → Stop ShadowMount+** button.
+
 ## 1.7beta16
 
 Changes included relative to upstream `1.7beta14a`:

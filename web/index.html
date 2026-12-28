@@ -615,6 +615,7 @@
     .pad-key.cross::before, .pad-key.cross::after { content: ""; position: absolute; top: 50%; left: 50%; width: 16px; height: 2px; background: currentColor; transform: translate(-50%, -50%) rotate(45deg); }
     .pad-key.cross::after { transform: translate(-50%, -50%) rotate(-45deg); }
     .pad-key.circle::before { content: ""; width: 14px; height: 14px; border: 2px solid currentColor; border-radius: 50%; }
+    .pad-key.square::before { content: ""; width: 12px; height: 12px; border: 2px solid currentColor; border-radius: 2px; }
     .control-note { margin-left: auto; color: var(--muted); font-size: 13px; }
     body.dialog-open { overflow: hidden; }
     .modal { z-index: 10; grid-template-columns: minmax(0, 1fr); padding: 24px; background: rgba(3, 8, 17, .9); }
@@ -1069,6 +1070,7 @@
   <footer class="control-bar" id="controlBar" hidden>
     <span><kbd class="pad-key cross" aria-hidden="true"></kbd> <span data-i18n="selectAction">Select</span></span>
     <span><kbd class="pad-key circle" aria-hidden="true"></kbd> <span id="circleActionLabel" data-i18n="exitCard">Exit</span></span>
+    <span><kbd class="pad-key square" aria-hidden="true"></kbd> <span data-i18n="shutdownDaemon">Stop ShadowMount+</span></span>
     <span><kbd>↑ ↓ ← →</kbd> <span data-i18n="navigate">Navigate</span></span>
     <span class="control-note" data-i18n="controllerHint">D-pad / left stick · Enter / Esc</span>
   </footer>
@@ -4156,12 +4158,6 @@
       }
 
       async function refreshLog() {
-        const request = ++state.logRequest;
-        $("refreshLog").disabled = true;
-        $("copyLog").disabled = true;
-        state.logText = null;
-        try {
-          const result = await api(state.logRoute, { max_bytes: 262144 });
           if (request !== state.logRequest) return;
           state.logText = result.content || "";
           $("logContent").textContent = state.logText;
@@ -6018,6 +6014,12 @@
           if (!event.repeat) switchMainTab(key === "L1" || key === "PageUp" ? -1 : 1);
           return;
         }
+        if (!dialog && !isNativeEditor(document.activeElement) && !event.altKey && !event.ctrlKey && !event.metaKey &&
+            (key === "Square" || key === "GamepadSquare")) {
+          event.preventDefault();
+          if (!event.repeat && typeof requestDaemonShutdown === "function") requestDaemonShutdown();
+          return;
+        }
         if (key === "Escape" || key === "BrowserBack") {
           // Circle closes the PS5 browser card when the page leaves it unhandled.
           if (playStationBrowser && isAtCardRoot()) return;
@@ -6078,6 +6080,7 @@
         if (pressed(4) && !pressed(5)) command = "previousTab";
         else if (pressed(5) && !pressed(4)) command = "nextTab";
         else if (pressed(1)) command = "back";
+        else if (pressed(2)) command = "shutdown";
         else if (!playStationBrowser) {
           if (pressed(0)) command = "accept";
           else if (pressed(12) || pad.axes[1] < -.55) command = "up";
@@ -6093,6 +6096,10 @@
             else if (command === "back") {
               if (isAtCardRoot()) exitCard();
               else goBack();
+            }
+            else if (command === "shutdown") {
+              if (!activeDialog() && (playStationBrowser || !isNativeEditor(document.activeElement)) &&
+                  typeof requestDaemonShutdown === "function") requestDaemonShutdown();
             }
             else if (command === "accept") {
               const target = document.activeElement;
@@ -6312,21 +6319,24 @@
       $("smbPath").addEventListener("change", () => { $("smbPath").value = normalizeSmbSharePath($("smbPath").value); });
       $("smbGuestAccess").addEventListener("change", syncSmbAuthControls);
       $("smbClearPassword").addEventListener("change", syncSmbAuthControls);
-      $("shutdownDaemon").addEventListener("click", async () => {
+      async function requestDaemonShutdown() {
         const button = $("shutdownDaemon");
-        if (button.disabled) return;
+        if (state.shuttingDown || button?.disabled) return;
         const confirmed = await confirmAction(t("shutdownDaemonConfirm"));
         if (!confirmed) return;
-        button.disabled = true;
+        state.shuttingDown = true;
+        if (button) button.disabled = true;
         try {
           await api("/shutdown", { confirm: true });
           setConnection("disconnected", "disconnected");
           toast(t("shutdownDaemonAccepted"));
         } catch (error) {
-          button.disabled = false;
+          state.shuttingDown = false;
+          if (button) button.disabled = false;
           toast(errorMessage(error), true);
         }
-      });
+      }
+      $("shutdownDaemon").addEventListener("click", requestDaemonShutdown);
       applyLanguage(currentLanguage);
       syncCircleHint();
       Promise.all([refreshAll(), refreshManual(), refreshSettings(), refreshStorageJob(), refreshSmbConnections()]);

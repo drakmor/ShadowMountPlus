@@ -39,6 +39,8 @@ for (const locale of ["en-US", "ru-RU"]) {
   }
 }
 assert(source.includes('api("/shutdown", { confirm: true })'));
+assert(source.includes("pad-key square"));
+assert(source.includes("requestDaemonShutdown"));
 const setup = section("const librarySort =", '$("language").addEventListener');
 vm.runInNewContext(setup, context);
 const filtered = vm.runInNewContext(section("function filteredGames()", "function renderGames()") + "\nfilteredGames", context);
@@ -61,7 +63,7 @@ console.log("Library sorting, filtering, translations and persistence passed");
 
 function testTabNavigation() {
   const entries = [null], tasks = [];
-  let index = 0, onPop, time = 500, closedCount = 0, backCount = 0;
+  let index = 0, onPop, time = 500, closedCount = 0, backCount = 0, shutdownCount = 0;
   const history = {
     get state() { return entries[index]; },
     replaceState(state) { entries[index] = state; },
@@ -92,6 +94,7 @@ function testTabNavigation() {
   const ui = {
     history, navigation, playStationBrowser: true, performance: { now: () => time },
     t: key => key,
+    requestDaemonShutdown() { ++shutdownCount; },
     window: { addEventListener(type, cb) { if (type === "popstate") onPop = cb; }, scrollTo() {}, close() { ++closedCount; } },
     document: { activeElement: { tagName: "BUTTON" }, querySelector: element },
     navigator: { getGamepads: () => [pad] }, requestAnimationFrame: () => 1,
@@ -159,6 +162,21 @@ function testTabNavigation() {
   ui.switchView("packages");
   flush();
   assert.equal(element("circleActionLabel").dataset.i18n, "back");
+  pad.buttons[1] = { pressed: false };
+  pad.buttons[2] = { pressed: true };
+  ui.pollGamepad(time + 250);
+  assert.equal(shutdownCount, 1);
+  modal.hidden = false;
+  pad.buttons[2] = { pressed: false };
+  ui.pollGamepad(time + 300);
+  pad.buttons[2] = { pressed: true };
+  ui.pollGamepad(time + 350);
+  assert.equal(shutdownCount, 1, "Square must not trigger shutdown while a dialog is open");
+  assert(!key("Square"));
+  assert.equal(shutdownCount, 1);
+  modal.hidden = true;
+  assert(key("Square"));
+  assert.equal(shutdownCount, 2);
   vm.runInNewContext(program, { ...ui, playStationBrowser: false, history: null });
   console.log("PS5 tab history, shoulder buttons, Circle exit and dialog navigation passed");
 }
