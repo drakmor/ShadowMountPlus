@@ -2,25 +2,11 @@
 
 **ShadowMountPlus** is an automated background game mounter and library manager for jailbroken PlayStation 5 consoles. It discovers and registers PS4/PS5 game folders and supported disk images on internal or external storage, then prepares them when launched. A built-in web interface provides library management, installation, file transfers, and configuration.
 
-**[Download releases](https://github.com/drakmor/ShadowMountPlus/releases)** · **[Discord community](https://discord.gg/x2Ppvzwjhm)** · **[Report an issue](https://github.com/drakmor/ShadowMountPlus/issues)**
+**[Download releases](https://github.com/popking159/ShadowMountPlus/releases)** · **[Report an issue](https://github.com/popking159/ShadowMountPlus/issues)**
 
 > [!WARNING]
 > Mounting disk images can cause shutdown issues or data corruption, particularly on older firmware. Back up important files and saves before testing. This project requires a jailbroken PS5 and is not intended for an unmodified console.
 
-## 💜 Support development
-
-If ShadowMountPlus is useful to you, you can support continued development:
-
-| Method | Address / link |
-| --- | --- |
-| **Card / Boosty** | **[Donate via Boosty](https://boosty.to/drkamor/donate)** |
-| USDT (TRC-20) | `TKaUGEwMm9KBXzEoiaaKYBX2yCHAKASW3p` |
-| USDT (ERC-20) | `0x313dD245dBA957A5560618eA882d08e66aaFb430` |
-| USDT (BEP20) | `0x313dD245dBA957A5560618eA882d08e66aaFb430` |
-| USDC (Solana) | `5kv7j2RbUGaSP1kU1cZWj9jHH7d6rfvxmK6YXTYbH4um` |
-| BTC (Bitcoin) | `bc1q58czpsrhz783hs8878tzlt4gatrjall9ulqduu` |
-
-Please double-check the currency and network before sending a donation.
 
 ## Features
 
