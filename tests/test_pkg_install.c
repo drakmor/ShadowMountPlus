@@ -12,6 +12,7 @@ static const char *storage_job_state_name(storage_job_state_t state);
 static const char *expected_uri;
 static int submissions, server_starts, result;
 static bool cancel_before_submit, fail_submit;
+static int addcont_result, addcont_state = SM_PKG_ADDCONT_INSTALLED;
 
 #define SM_API_PKG_START_TIMEOUT_US 30000000ull
 #define runtime_mutation_block_reason() NULL
@@ -121,8 +122,8 @@ int sceAppInstUtilGetPatchInstallStatus(const char *id, sm_pkg_native_status_t *
 }
 int sceAppInstUtilGetAddcontInstalledStatus(const char *id, int *installed) {
   assert(!strcmp(id, "test-content") && g_storage_job.pkg_current_kind == PKG_KIND_DLC);
-  *installed = SM_PKG_ADDCONT_INSTALLED;
-  return 0;
+  *installed = addcont_state;
+  return addcont_result;
 }
 int sceAppInstUtilCancelInstall(const char *id) {
   (void)id;
@@ -241,6 +242,15 @@ int main(void) {
   install(PKG_KIND_PATCH, "/data/p.pkg", "/user/data/p.pkg", ECANCELED);
   cancel_before_submit = false;
   fail_submit = true;
+  install(PKG_KIND_DLC, "/data/d.pkg", "/user/data/d.pkg", EIO);
+  fail_submit = false;
+  // "Not found" can accompany the state of an installed DLC: the state counts.
+  addcont_result = SM_PKG_NATIVE_CONTENT_NOT_FOUND;
+  install(PKG_KIND_DLC, "/data/d.pkg", "/user/data/d.pkg", 0);
+  addcont_state = 1;
+  install(PKG_KIND_DLC, "/data/d.pkg", "/user/data/d.pkg", ETIMEDOUT);
+  addcont_state = SM_PKG_ADDCONT_INSTALLED;
+  addcont_result = EIO;
   install(PKG_KIND_DLC, "/data/d.pkg", "/user/data/d.pkg", EIO);
   puts("PKG install paths, cancellation and queue retention passed");
   return 0;

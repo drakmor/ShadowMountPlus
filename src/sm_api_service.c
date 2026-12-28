@@ -3005,7 +3005,7 @@ static void handle_content_uninstall(struct MHD_Connection *connection,
   if (!status && dlc) {
     int installed = 0;
     native_status = sceAppInstUtilGetAddcontInstalledStatus(cid, &installed);
-    if (native_status) status = EIO;
+    if (native_status && native_status != SM_PKG_NATIVE_CONTENT_NOT_FOUND) status = EIO;
     else if (installed != SM_PKG_ADDCONT_INSTALLED) status = ENOENT;
   }
   if (!status) {
@@ -5363,6 +5363,7 @@ static void *package_install_thread(void *opaque) {
     sm_pkg_native_status_t native_status = {0};
     sm_pkg_native_status_t previous_general = {0};
     bool general_snapshot = false, replacement_observed = false;
+    int addcont_result = 0, addcont_state = 0;
     uint64_t patch_completed_total = 0;
     pkg_result_snapshot_t previous_result[2] = {0};
     pkg_submit_t submission = {0};
@@ -5510,12 +5511,12 @@ static void *package_install_thread(void *opaque) {
            !strcmp(native_status.status, "playable"))) {
         phase = "poll_addcont";
         native_result = sceAppInstUtilGetAddcontInstalledStatus(submission.info.content_id, &installed);
+        addcont_result = native_result;
+        addcont_state = installed;
         // A new DLC need not have an installed-content record yet. Keep its
-        // source alive and follow the install task until promotion is confirmed.
-        if (native_result == SM_PKG_NATIVE_CONTENT_NOT_FOUND) {
-          installed = 0;
-          native_result = 0;
-        }
+        // source alive and follow the install task until the state confirms
+        // promotion. The state can be valid even with this result.
+        if (native_result == SM_PKG_NATIVE_CONTENT_NOT_FOUND) native_result = 0;
         if (native_result) { status = EIO; break; }
         phase = "poll";
       }
@@ -5616,7 +5617,7 @@ static void *package_install_thread(void *opaque) {
                 "source=%s status=%d source_error=%d native=0x%08X "
                 "state='%.16s' error=0x%08X type='%.9s' detail='%.160s' "
                 "downloaded=%llu total=%llu served=%llu copy_only=%u copy_percent=%d task_type=%d platform=%d "
-                "last_downloaded=%llu last_total=%llu source_size=%llu",
+                "last_downloaded=%llu last_total=%llu source_size=%llu addcont=0x%08X addcont_state=%d",
                 (unsigned long long)id, info.title_id, (unsigned)info.pkg_kind, phase,
                 source, status, ctx.failure, (unsigned)native_result,
                 native_status.status, (unsigned)native_status.error.code,
@@ -5626,7 +5627,7 @@ static void *package_install_thread(void *opaque) {
                 (unsigned long long)ctx.bytes, (unsigned)native_status.copy_only,
                 native_status.local_copy_percent, task_type, task_platform,
                 (unsigned long long)ctx.sample_bytes, (unsigned long long)ctx.sample_total,
-                (unsigned long long)info.source_size);
+                (unsigned long long)info.source_size, (unsigned)addcont_result, addcont_state);
     }
     if (ctx.stream) sm_pkg_stream_stop(ctx.stream);
     // Close streamed sources and cancel native work before joining submission.

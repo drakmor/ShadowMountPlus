@@ -63,6 +63,9 @@ int sceAppInstUtilGetPatchInstallStatus(const char *content_id, sm_pkg_native_st
 // This API writes one 32-bit state, not a status struct. Verified on firmware 9.40.
 enum { SM_PKG_ADDCONT_INSTALLED = 4 };
 // Installed-content lookup can miss a DLC until its installation is promoted.
+// It has also been seen returning this for installed DLC, with the state still
+// written: 4 for installed DLC, 1 for any other. Seen on a 14.23 console for
+// some DLC, while other DLC returned 0; the cause is unknown.
 #define SM_PKG_NATIVE_CONTENT_NOT_FOUND ((int32_t)0x80E90004u)
 int sceAppInstUtilGetAddcontInstalledStatus(const char *content_id, int *installed);
 int sceAppInstUtilAppGetSize(const char *title_id, uint64_t *size);
