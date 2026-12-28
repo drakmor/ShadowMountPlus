@@ -4162,6 +4162,89 @@
         state.logText = null;
         try {
           const result = await api(state.logRoute, { max_bytes: 262144 });
+          if (request !== state.logRequest) return;
+          state.logText = result.content || "";
+          $("logContent").textContent = state.logText;
+          $("logSubtitle").textContent = t("logBytes", {
+            shown: formatBytes(Number(result.returned_bytes)),
+            total: formatBytes(Number(result.total_bytes !== undefined
+              ? result.total_bytes : result.file_size))
+          });
+          $("logContent").scrollTop = $("logContent").scrollHeight;
+        } catch (error) {
+          if (request !== state.logRequest) return;
+          $("logContent").textContent = errorMessage(error);
+          $("logSubtitle").textContent = "";
+        } finally {
+          if (request === state.logRequest) {
+            $("refreshLog").disabled = false;
+            $("copyLog").disabled = !state.logText;
+          }
+        }
+      }
+
+      function copyLogLegacy(text) {
+        const source = node("textarea", "clipboard-source");
+        source.value = text;
+        source.readOnly = true;
+        source.tabIndex = -1;
+        source.setAttribute("aria-hidden", "true");
+        const previous = document.activeElement;
+        $("logModal").querySelector(".modal-card").append(source);
+        try {
+          source.focus({ preventScroll: true });
+          source.select();
+          source.setSelectionRange(0, text.length);
+          return document.execCommand("copy");
+        } finally {
+          source.remove();
+          if (previous && !$("logModal").hidden) focusControl(previous);
+        }
+      }
+
+      async function copyLog() {
+        const text = state.logText;
+        if (!text || $("copyLog").disabled) return;
+        $("copyLog").disabled = true;
+        try {
+          let copied = false;
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            try { await navigator.clipboard.writeText(text); copied = true; }
+            catch (_) { /* HTTP and older browsers can use selection-based copying. */ }
+          }
+          if (!copied) copied = copyLogLegacy(text);
+          toast(t(copied ? "logCopied" : "clipboardUnavailable"), !copied);
+        } catch (_) {
+          toast(t("clipboardUnavailable"), true);
+        } finally {
+          $("copyLog").disabled = !state.logText;
+          if (!$("logModal").hidden && document.activeElement === document.body) focusControl($("copyLog"));
+        }
+      }
+
+      function showLog(route, titleKey, triggerId) {
+        state.logRoute = route;
+        state.logTitleKey = titleKey;
+        state.logTriggerId = triggerId;
+        $("logModal").hidden = false;
+        $("logTitle").textContent = t(titleKey);
+        $("logContent").textContent = t("loading");
+        $("refreshLog").focus();
+        refreshLog();
+      }
+
+      function showDebugLog() { showLog("/debug-log", "debugLogTitle", "viewLog"); }
+      function showKernelLog() { showLog("/kernel-log", "kernelLogTitle", "viewKernelLog"); }
+
+      function closeDebugLog() {
+        ++state.logRequest;
+        state.logText = null;
+        $("logModal").hidden = true;
+        $(state.logTriggerId).focus();
+      }
+
+      async function addManual(event) {
+        event.preventDefault();
         const input = $("manualPath");
         const path = input.value.trim();
         if (!path) return;
