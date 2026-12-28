@@ -4158,6 +4158,12 @@
       }
 
       async function refreshLog() {
+        const request = ++state.logRequest;
+        $("refreshLog").disabled = true;
+        $("copyLog").disabled = true;
+        state.logText = null;
+        try {
+          const result = await api(state.logRoute, { max_bytes: 262144 });
           if (request !== state.logRequest) return;
           state.logText = result.content || "";
           $("logContent").textContent = state.logText;

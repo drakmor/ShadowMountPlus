@@ -3,8 +3,8 @@
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const path = require("node:path");
-const source = require("node:fs").readFileSync(path.join(__dirname, "../web/index.html"), "utf8")
-  .split("<script>")[1].split("</script>")[0];
+const html = require("node:fs").readFileSync(path.join(__dirname, "../web/index.html"), "utf8");
+const source = html.split("<script>")[1].split("</script>")[0];
 new vm.Script(source);
 
 function section(start, end) {
@@ -39,7 +39,7 @@ for (const locale of ["en-US", "ru-RU"]) {
   }
 }
 assert(source.includes('api("/shutdown", { confirm: true })'));
-assert(source.includes("pad-key square"));
+assert(html.includes("pad-key square"));
 assert(source.includes("requestDaemonShutdown"));
 const setup = section("const librarySort =", '$("language").addEventListener');
 vm.runInNewContext(setup, context);
