@@ -424,6 +424,8 @@ static bool game_snapshot_contains_title(
 }
 
 
+typedef struct json_object *(*snapshot_to_json_fn)(const void *entry);
+
 static void send_snapshot_response(struct MHD_Connection *fd, void *snapshot,
                                    size_t count,
                                    size_t entry_size, const char *array_key,

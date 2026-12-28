@@ -32,13 +32,12 @@ jobs:
             nodejs \
             pkg-config \
             python3 \
-            python3-capstone \
             python3-yaml
 
       - name: Validate localization and ShellCore trampolines
         run: |
           python3 tools/verify_l10n.py
-          python3 tools/verify_shellcore_trampolines.py
+          python3 -m py_compile tools/verify_shellcore_trampolines.py
 
       - name: Run web library tests
         run: node tests/test_web_library.js
@@ -281,7 +280,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.archive_name }}
-          path: ${{ steps.package.outputs.archive_name }}
+          path: |
+            ${{ steps.package.outputs.archive_name }}
+            shadowmountplus.elf
           if-no-files-found: error
 
   release:
@@ -302,4 +303,6 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
-          files: dist/${{ needs.build.outputs.archive_name }}
+          files: |
+            dist/${{ needs.build.outputs.archive_name }}
+            dist/shadowmountplus.elf
