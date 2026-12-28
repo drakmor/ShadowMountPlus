@@ -63,6 +63,7 @@ jobs:
   build:
     outputs:
       archive_name: ${{ steps.package.outputs.archive_name }}
+      elf_name: ${{ steps.package.outputs.elf_name }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Payload
@@ -255,7 +256,8 @@ jobs:
         run: |
           set -euo pipefail
           version_tag="$(git describe --abbrev=6 --dirty --always --tags 2>/dev/null || echo "${GITHUB_SHA::7}")"
-          archive_name="ShadowMountPlus_${version_tag}.zip"
+          elf_name="shadowmountplus-popking-${version_tag}.elf"
+          archive_name="ShadowMountPlus-popking-${version_tag}.zip"
           manifest_file=".github/release-files.txt"
 
           mapfile -t release_files < <(tr -d '\r' < "${manifest_file}" | grep -Ev '^[[:space:]]*(#|$)')
@@ -272,9 +274,20 @@ jobs:
             fi
           done
 
-          zip -9 "${archive_name}" "${release_files[@]}"
+          cp shadowmountplus.elf "${elf_name}"
+          zip_files=()
+          for release_file in "${release_files[@]}"; do
+            if [ "${release_file}" = "shadowmountplus.elf" ]; then
+              zip_files+=("${elf_name}")
+            else
+              zip_files+=("${release_file}")
+            fi
+          done
+
+          zip -9 "${archive_name}" "${zip_files[@]}"
 
           echo "archive_name=${archive_name}" >> "$GITHUB_OUTPUT"
+          echo "elf_name=${elf_name}" >> "$GITHUB_OUTPUT"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -282,7 +295,7 @@ jobs:
           name: ${{ steps.package.outputs.archive_name }}
           path: |
             ${{ steps.package.outputs.archive_name }}
-            shadowmountplus.elf
+            ${{ steps.package.outputs.elf_name }}
           if-no-files-found: error
 
   release:
@@ -305,4 +318,4 @@ jobs:
           generate_release_notes: true
           files: |
             dist/${{ needs.build.outputs.archive_name }}
-            dist/shadowmountplus.elf
+            dist/${{ needs.build.outputs.elf_name }}
