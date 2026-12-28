@@ -180,6 +180,11 @@ static void test_logging_flags(void) {
   assert(sm_config_library_sync_notification());
 }
 
+static void put_file(const char *path, const char *text) {
+  FILE *f = fopen(path, "w");
+  assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
+}
+
 static void test_security_settings(void) {
   put_file(CONFIG_FILE,
            "[config]\nversion=2\n"
@@ -209,11 +214,6 @@ static void test_security_settings(void) {
   assert(!sm_config_options().api_allow_cors);
   assert(!sm_config_api_auth_token(token) && token[0] == '\0');
   assert(!sm_config_ampr_sha256(sha) && sha[0] == '\0');
-}
-
-static void put_file(const char *path, const char *text) {
-  FILE *f = fopen(path, "w");
-  assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
 }
 
 static char *get_file(const char *path) {
