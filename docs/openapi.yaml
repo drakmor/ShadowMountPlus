@@ -3,8 +3,10 @@ info:
   title: ShadowMount HTTP API
   version: "1"
   description: |
-    HTTP/JSON API exposed by the ShadowMountPlus payload. The service has no
-    authentication and should only be exposed on a trusted network.
+    HTTP/JSON API exposed by the ShadowMountPlus payload. Same-origin access
+    and security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`)
+    are enforced by default; CORS (`[api] allow_cors`) and Bearer token auth
+    (`[api] auth_token`) are optional. Expose on a trusted LAN only.
 servers:
   - url: http://127.0.0.1:10101
     description: Local endpoint on the PS5; the default listener also accepts network connections
@@ -88,6 +90,52 @@ paths:
           $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/shutdown:
+    options:
+      operationId: preflightShutdown
+      summary: CORS preflight
+      tags: [Service]
+      responses:
+        "204":
+          $ref: "#/components/responses/Preflight"
+    post:
+      operationId: shutdownService
+      summary: Gracefully stop the ShadowMount+ daemon
+      tags: [Service]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              additionalProperties: false
+              properties:
+                confirm:
+                  type: boolean
+                  const: true
+      responses:
+        "200":
+          description: Shutdown accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, shutting_down]
+                properties:
+                  status:
+                    type: integer
+                    const: 0
+                  shutting_down:
+                    type: boolean
+                    const: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Bearer authentication required when `[api] auth_token` is configured
+        "409":
+          description: Storage job or PKG queue is active (`storage_busy`)
 
   /api/v1/images:
     options:

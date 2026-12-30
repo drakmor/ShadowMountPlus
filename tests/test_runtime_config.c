@@ -185,6 +185,37 @@ static void put_file(const char *path, const char *text) {
   assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
 }
 
+static void test_security_settings(void) {
+  put_file(CONFIG_FILE,
+           "[config]\nversion=2\n"
+           "[api]\nallow_cors=on\nauth_token=s3cr3t-token\n"
+           "[emulators]\nampr_sha256=0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789ABCDEF\n");
+  assert(load_runtime_config());
+  assert(sm_config_options().api_allow_cors);
+  char token[MAX_API_AUTH_TOKEN];
+  assert(sm_config_api_auth_token(token) && strcmp(token, "s3cr3t-token") == 0);
+  char sha[MAX_AMPR_SHA256];
+  assert(sm_config_ampr_sha256(sha) &&
+         strcmp(sha, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") == 0);
+
+  // Plaintext HTTP AMPR URLs must be rejected.
+  put_file(CONFIG_FILE,
+           "[config]\nversion=2\n[emulators]\nampr_update_url=http://example.com/libSceAmpr.sprx\n");
+  assert(!load_runtime_config());
+
+  // Malformed SHA-256 digests must be rejected.
+  put_file(CONFIG_FILE,
+           "[config]\nversion=2\n[emulators]\nampr_sha256=deadbeef\n");
+  assert(!load_runtime_config());
+
+  // Defaults disable CORS, auth token, and pinned SHA-256.
+  put_file(CONFIG_FILE, "[config]\nversion=2\n");
+  assert(load_runtime_config());
+  assert(!sm_config_options().api_allow_cors);
+  assert(!sm_config_api_auth_token(token) && token[0] == '\0');
+  assert(!sm_config_ampr_sha256(sha) && sha[0] == '\0');
+}
+
 static char *get_file(const char *path) {
   char *data = NULL;
   size_t size = 0;
@@ -387,6 +418,7 @@ int main(void) {
   test_editing();
   test_concurrent_writers();
   test_logging_flags();
+  test_security_settings();
   write_config(1);
   assert(load_runtime_config());
   runtime_config_t *retained = sm_config_snapshot_new();

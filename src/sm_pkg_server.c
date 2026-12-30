@@ -615,6 +615,34 @@ static void retire_worker(sm_pkg_server_t *server) {
   pthread_mutex_unlock(&server->mutex);
 }
 
+static bool ws_origin_matches_host(const char *request) {
+  char origin[256];
+  if (!header_value(request, "Origin", origin, sizeof(origin)) ||
+      origin[0] == '\0')
+    return true;
+  char host[256];
+  if (!header_value(request, "Host", host, sizeof(host)) || host[0] == '\0')
+    return false;
+  const char *origin_host = origin;
+  if (strncasecmp(origin_host, "http://", 7) == 0)
+    origin_host += 7;
+  else if (strncasecmp(origin_host, "https://", 8) == 0)
+    origin_host += 8;
+  else
+    return false;
+  const char *origin_end = origin_host;
+  while (*origin_end && *origin_end != '/' && *origin_end != ':' &&
+         *origin_end != '?' && *origin_end != '#')
+    origin_end++;
+  const char *host_end = host;
+  while (*host_end && *host_end != ':')
+    host_end++;
+  size_t origin_len = (size_t)(origin_end - origin_host);
+  size_t host_len = (size_t)(host_end - host);
+  return origin_len > 0 && origin_len == host_len &&
+         strncasecmp(origin_host, host, host_len) == 0;
+}
+
 static void *worker(void *opaque) {
   sm_pkg_server_worker_arg_t *argument = opaque;
   sm_pkg_server_t *server = argument->server;
@@ -664,7 +692,8 @@ static void *worker(void *opaque) {
       snprintf(endpoint, sizeof(endpoint), "/%s/ws", server->attempt);
       if (server->browser && parsed.get && !strcmp(parsed.target, endpoint)) {
         char key[80], upgrade[32], connection[80], version[16], accept[32];
-        bool valid = header_value(request, "Sec-WebSocket-Key", key, sizeof(key)) &&
+        bool valid = ws_origin_matches_host(request) &&
+            header_value(request, "Sec-WebSocket-Key", key, sizeof(key)) &&
             header_value(request, "Upgrade", upgrade, sizeof(upgrade)) && !strcasecmp(upgrade, "websocket") &&
             header_value(request, "Connection", connection, sizeof(connection)) && contains_ci(connection, "upgrade") &&
             header_value(request, "Sec-WebSocket-Version", version, sizeof(version)) && !strcmp(version, "13") &&

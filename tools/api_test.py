@@ -45,10 +45,19 @@ class ApiTestError(RuntimeError):
 
 
 class ApiClient:
-    def __init__(self, address: str, port: int, timeout: float) -> None:
+    def __init__(
+        self,
+        address: str,
+        port: int,
+        timeout: float,
+        token: str = "",
+        expect_cors: bool = False,
+    ) -> None:
         self.address = address
         self.port = port
         self.timeout = timeout
+        self.token = token
+        self.expect_cors = expect_cors
 
     def request(
         self,
@@ -57,11 +66,14 @@ class ApiClient:
         body: bytes = b"",
         headers: Optional[Dict[str, str]] = None,
     ) -> Tuple[int, Dict[str, str], bytes]:
+        request_headers = dict(headers or {})
+        if self.token and "Authorization" not in request_headers:
+            request_headers["Authorization"] = f"Bearer {self.token}"
         connection = http.client.HTTPConnection(
             self.address, self.port, timeout=self.timeout
         )
         try:
-            connection.request(method, route, body=body, headers=headers or {})
+            connection.request(method, route, body=body, headers=request_headers)
             response = connection.getresponse()
             response_body = response.read(MAX_RESPONSE_SIZE + 1)
             response_headers = {
@@ -73,8 +85,19 @@ class ApiClient:
 
         if len(response_body) > MAX_RESPONSE_SIZE:
             raise ApiTestError("response body exceeds 16 MiB")
-        if response_headers.get("access-control-allow-origin") != "*":
-            raise ApiTestError(f"{method} {route}: missing CORS allow-origin header")
+        if response_headers.get("x-content-type-options") != "nosniff":
+            raise ApiTestError(
+                f"{method} {route}: missing X-Content-Type-Options: nosniff header"
+            )
+        if self.expect_cors:
+            if response_headers.get("access-control-allow-origin") != "*":
+                raise ApiTestError(
+                    f"{method} {route}: missing CORS allow-origin header"
+                )
+        elif "access-control-allow-origin" in response_headers:
+            raise ApiTestError(
+                f"{method} {route}: unexpected CORS header while allow_cors is off"
+            )
 
         content_length = response_headers.get("content-length")
         if response_status == 204:
@@ -147,12 +170,23 @@ def test_preflight(client: ApiClient) -> None:
     )
     require(status == 204, f"CORS preflight returned HTTP {status}")
     require(not body, "CORS preflight returned a response body")
+    if not client.expect_cors:
+        require(
+            "access-control-allow-methods" not in headers,
+            "unexpected CORS allow-methods header while allow_cors is off",
+        )
+        require(
+            "access-control-allow-private-network" not in headers,
+            "unexpected CORS private-network header while allow_cors is off",
+        )
+        print("[API-TEST] CORS preflight (same-origin default)=PASS")
+        return
     require(
         headers.get("access-control-allow-methods") == "GET, POST, OPTIONS",
         "CORS preflight returned invalid allowed methods",
     )
     require(
-        headers.get("access-control-allow-headers") == "Content-Type",
+        headers.get("access-control-allow-headers") == "Content-Type, Authorization",
         "CORS preflight returned invalid allowed headers",
     )
     require(
@@ -717,12 +751,28 @@ def parse_args() -> argparse.Namespace:
         default="default",
         help="request-scoped mode for the optional mount cycle",
     )
+    parser.add_argument(
+        "--token",
+        default="",
+        help="optional Bearer token when [api] auth_token is configured",
+    )
+    parser.add_argument(
+        "--expect-cors",
+        action="store_true",
+        help="expect wildcard CORS headers (when [api] allow_cors = on)",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    client = ApiClient(args.address, args.port, args.timeout)
+    client = ApiClient(
+        args.address,
+        args.port,
+        args.timeout,
+        token=args.token,
+        expect_cors=args.expect_cors,
+    )
     try:
         test_preflight(client)
         web_result = test_index_page(client)

@@ -38,6 +38,7 @@ void sm_config_snapshot_copy(runtime_config_t *out);
 // captured together, even when the scanner publishes a new configuration.
 typedef struct {
   bool api_enabled;
+  bool api_allow_cors;
   bool debug_enabled;
   bool quiet_mode;
   bool mount_read_only;
@@ -68,7 +69,9 @@ typedef struct {
   uint32_t md_sector_ufs;
 } sm_config_options_t;
 sm_config_options_t sm_config_options(void);
+bool sm_config_api_auth_token(char out[MAX_API_AUTH_TOKEN]);
 bool sm_config_ampr_settings(char url[MAX_PATH], char emulators_path[MAX_PATH]);
+bool sm_config_ampr_sha256(char out[MAX_AMPR_SHA256]);
 // The caller owns the full snapshot and must free it.
 runtime_config_t *sm_config_snapshot_new(void);
 // Hot-path flags: avoid copying the full configuration and rule tables.

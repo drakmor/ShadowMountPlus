@@ -32,6 +32,7 @@
 #define SM_API_ROUTE_MANUAL_REMOVE "/api/v1/manual/remove"
 #define SM_API_ROUTE_SETTINGS "/api/v1/settings"
 #define SM_API_ROUTE_SETTINGS_UPDATE "/api/v1/settings/update"
+#define SM_API_ROUTE_SHUTDOWN "/api/v1/shutdown"
 #define SM_API_ROUTE_SMB "/api/v1/smb"
 #define SM_API_ROUTE_DEBUG_LOG "/api/v1/debug-log"
 #define SM_API_ROUTE_KERNEL_LOG "/api/v1/kernel-log"

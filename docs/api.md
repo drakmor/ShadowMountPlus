@@ -21,8 +21,11 @@ allowed to finish, but no new jobs can be submitted while the API is disabled.
 payload. If the file is absent, the same `web/index.html` built into the ELF is
 served automatically, so enabling the API always provides a landing page.
 
-The API has no authentication. Bind it to a network-facing address only on a
-trusted network.
+By default, the API has no authentication unless `[api] auth_token` is set.
+When `auth_token` is configured, include `Authorization: Bearer <token>` on
+`/api/v1/*` requests (or `?auth=<token>` on `GET` icon endpoints); missing or
+invalid credentials return HTTP `401` with `error_reason: "auth_required"`.
+Bind it to a network-facing address only on a trusted network.
 
 The service accepts up to 32 concurrent connections and closes idle
 connections after 15 seconds. The listener resumes automatically after suspend.
@@ -34,11 +37,14 @@ the streaming endpoints described below support persistent connections and
 binary uploads. Chunked request bodies are not supported. The maximum JSON
 request body is 4096 bytes; the request-header limit is 8192 bytes.
 
-All responses include `Access-Control-Allow-Origin: *`. Browser preflight
-requests using `OPTIONS` are supported and allow `GET`, `POST`, the `Content-Type`
-header and Private Network Access. This permits calls from any browser origin;
-the listener still needs `api_bind_address=0.0.0.0` for access from another
-device.
+All responses include `X-Content-Type-Options: nosniff`; HTML, JSON and error
+responses also include `X-Frame-Options: DENY`. Cross-origin headers
+(`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Private-Network: true`)
+are **disabled by default** and emitted only when `[api] allow_cors = on` is
+configured. When `allow_cors` is off, `POST` requests with a cross-origin
+`Origin` header are rejected with HTTP `403`. When enabled, `OPTIONS` preflight
+requests allow `GET`, `POST`, `Content-Type`, `Authorization`, and Private
+Network Access.
 
 ## Routes
 
@@ -58,6 +64,7 @@ device.
 | `/api/v1/sources/delete` | `{"path":"smb://NAS/Game.pkg","confirm":true}` | Start asynchronous deletion of a permitted folder, image or PKG |
 | `/api/v1/files/mkdir` | `{"path":"smb://NAS","name":"New folder"}` | Create one directory beneath an existing local or SMB parent; return its full path |
 | `/api/v1/settings/update` | `{"debug":true,"quiet_mode":false,"update_emulators":true,"fakelib_default_mode":"full","auto_update_ampr":false,"auto_remove_missing_games":false,"auto_remove_missing_delay_seconds":300,"allow_lan_access":true,"fan_target_temperature":0,"scan_paths":["/mnt/usb0/games"]}` | Update the API-managed part of `config.ini` |
+| `/api/v1/shutdown` | `{"confirm":true}` | Gracefully stop the ShadowMount+ background payload when no storage job or PKG queue is active (`409` / `storage_busy` if busy) |
 | `/api/v1/debug-log` | `{"max_bytes":131072}` | Read a bounded tail of `debug.log` |
 | `/api/v1/kernel-log` | `{"max_bytes":131072}` | Read a bounded tail of the kernel log |
 | `/api/v1/games` | `{"include_size":false}` | Detailed game snapshot; optional physical source-size calculation |

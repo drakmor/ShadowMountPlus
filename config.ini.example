@@ -26,6 +26,10 @@ version = 2
 # 127.0.0.1 restricts access to the console; default allows LAN access.
 # bind_address = 0.0.0.0
 # port = 10101
+# Allow cross-origin browser requests and Private Network Access (off by default).
+# allow_cors = off
+# Optional Bearer token required for /api/v1/* requests (empty disables auth).
+# auth_token =
 
 [scan]
 # Depth 1: first-level subfolders; 2: one extra nested level.
@@ -78,7 +82,10 @@ version = 2
 # path = /data/shadowmount/emus
 # Check for AMPR 30 seconds after startup, then every four hours; defer during games.
 # auto_update_ampr = off
+# Must be HTTPS (plaintext HTTP URLs are rejected).
 # ampr_update_url = https://github.com/drakmor/ampr_emu/releases/latest/download/libSceAmpr.sprx
+# Optional 64-character hex SHA-256 digest required before replacing libSceAmpr.sprx.
+# ampr_sha256 =
 
 [fan]
 # system: keep the system target; 50..91: apply a temperature target at game launch.

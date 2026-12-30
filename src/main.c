@@ -449,7 +449,7 @@ static bool ensure_kstuff_noautomount_file(void) {
   if (path_exists(KSTUFF_NOAUTOMOUNT_FILE))
     return true;
 
-  int fd = open(KSTUFF_NOAUTOMOUNT_FILE, O_WRONLY | O_CREAT, 0666);
+  int fd = open(KSTUFF_NOAUTOMOUNT_FILE, O_WRONLY | O_CREAT, 0644);
   if (fd < 0) {
     printf("[KSTUFF] Failed to create %s: %s\n", KSTUFF_NOAUTOMOUNT_FILE,
            strerror(errno));
@@ -558,7 +558,7 @@ int main(void) {
   kernel_set_ucred_authid(-1, AUTHID_BASE);
   install_signal_handlers();
 
-  mkdir(LOG_DIR, 0777);
+  mkdir(LOG_DIR, 0755);
   existing_pid = find_pid_by_name(PAYLOAD_NAME, true);
   if (existing_pid < 0) {
     printf("[RESTART] Failed to enumerate running processes.\n");

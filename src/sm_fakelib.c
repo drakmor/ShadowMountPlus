@@ -1270,7 +1270,7 @@ static bool write_cache_manifest(const char *cache_root,
   if (written <= 0 || (size_t)written >= sizeof(manifest_path))
     return false;
 
-  int fd = open(manifest_path, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+  int fd = open(manifest_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd < 0)
     return false;
   FILE *file = fdopen(fd, "wb");
@@ -1406,7 +1406,7 @@ static bool copy_emulator_files_to_cache(const char *emulators_path,
 }
 
 static bool ensure_fakelib_cache_root(void) {
-  if (mkdir("/data/shadowmount", 0777) != 0 && errno != EEXIST)
+  if (mkdir("/data/shadowmount", 0755) != 0 && errno != EEXIST)
     return false;
   if (mkdir(FAKELIB_CACHE_PATH, 0777) != 0 && errno != EEXIST)
     return false;

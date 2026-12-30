@@ -1294,8 +1294,8 @@ static void register_manual_file_watch(int kq, uint64_t now_us) {
 }
 
 static int open_manual_list_file(void) {
-  mkdir(LOG_DIR, 0777);
-  int fd = open(MANUAL_LIST_FILE, O_RDONLY | O_CREAT, 0666);
+  mkdir(LOG_DIR, 0755);
+  int fd = open(MANUAL_LIST_FILE, O_RDONLY | O_CREAT, 0644);
   if (fd < 0) {
     log_debug("  [MANUAL] manual.lst open/create failed for %s: %s",
               MANUAL_LIST_FILE, strerror(errno));

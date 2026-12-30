@@ -2,32 +2,19 @@
 
 **ShadowMountPlus** is an automated background game mounter and library manager for jailbroken PlayStation 5 consoles. It discovers and registers PS4/PS5 game folders and supported disk images on internal or external storage, then prepares them when launched. A built-in web interface provides library management, installation, file transfers, and configuration.
 
-**[Download releases](https://github.com/drakmor/ShadowMountPlus/releases)** · **[Discord community](https://discord.gg/x2Ppvzwjhm)** · **[Report an issue](https://github.com/drakmor/ShadowMountPlus/issues)**
+**[Download releases](https://github.com/popking159/ShadowMountPlus/releases)** · **[Report an issue](https://github.com/popking159/ShadowMountPlus/issues)**
 
 > [!WARNING]
 > Mounting disk images can cause shutdown issues or data corruption, particularly on older firmware. Back up important files and saves before testing. This project requires a jailbroken PS5 and is not intended for an unmodified console.
 
-## 💜 Support development
-
-If ShadowMountPlus is useful to you, you can support continued development:
-
-| Method | Address / link |
-| --- | --- |
-| **Card / Boosty** | **[Donate via Boosty](https://boosty.to/drkamor/donate)** |
-| USDT (TRC-20) | `TKaUGEwMm9KBXzEoiaaKYBX2yCHAKASW3p` |
-| USDT (ERC-20) | `0x313dD245dBA957A5560618eA882d08e66aaFb430` |
-| USDT (BEP20) | `0x313dD245dBA957A5560618eA882d08e66aaFb430` |
-| USDC (Solana) | `5kv7j2RbUGaSP1kU1cZWj9jHH7d6rfvxmK6YXTYbH4um` |
-| BTC (Bitcoin) | `bc1q58czpsrhz783hs8878tzlt4gatrjall9ulqduu` |
-
-Please double-check the currency and network before sending a donation.
 
 ## Features
 
 - **Automatic game discovery:** scan configured folders, register supported titles, and keep the library up to date.
 - **Folder and image support:** run games stored as extracted folders, UFS2, exFAT, PFS images, and compressed PFS containers.
 - **Internal and external storage:** work with the PS5's internal storage and supported USB/external drives.
-- **Web interface:** search and filter the library, manage games and their files, install PKGs, updates, DLC and backports, and monitor operations.
+- **Web interface:** search and filter the library, manage games and their files, install PKGs, updates, DLC and backports, monitor operations, navigate with `L1`/`R1` and exit the card with Circle (`O`), and stop the background daemon from **Settings → System**.
+- **Security and reliability:** same-origin API default with opt-in CORS (`[api] allow_cors`), optional Bearer token authentication (`[api] auth_token`), security headers (`X-Content-Type-Options`, `X-Frame-Options`), HTTPS-only AMPR updates with optional SHA-256 verification (`[emulators] ampr_sha256`), WebSocket `Origin` validation, and automatic 5 MiB `debug.log` rotation.
 - **SMB2/SMB3 file management:** connect NAS or PC shares, browse their contents, transfer files, and install content to the console.
 - **Backports and fakelib:** automatically apply matching backports, install/replace/remove backports through the web interface, and configure per-game fakelib modes.
 - **Emulator libraries:** manage supported emulator-library replacements and optionally check for AMPR updates.
@@ -71,7 +58,9 @@ Open **ShadowMount+** on the PS5, or use a browser on a device on the same local
 http://<PS5_IP>:10101
 ```
 
-`10101` is the default port; it can be changed under `[api]` in `config.ini`. See [Web interface: library and installation](#web-interface-library-and-installation) for the available actions. **The web API has no authentication:** use a trusted LAN only, and never expose it directly to the internet.
+`10101` is the default port; it can be changed under `[api]` in `config.ini`. See [Web interface: library and installation](#web-interface-library-and-installation) for the available actions. **API access defaults to same-origin requests with no authentication:** use a trusted LAN only, never expose it directly to the internet, and optionally set `[api] auth_token` to require Bearer authentication (leave `[api] allow_cors = off` unless cross-origin browser access is explicitly needed).
+
+On the PlayStation 5 browser, use **`L1` / `R1`** to switch tabs, **Circle (`O`)** to go back from dialogs or other tabs, **Circle (`O`)** on the **Library** tab root to **Exit** the ShadowMount+ card, and **Square (`□`)** (or **Settings → System → Stop ShadowMount+**) to confirm and stop the background payload (`POST /api/v1/shutdown` with `{"confirm": true}`). The footer hint dynamically switches between **Back** and **Exit** alongside the **Square (`□`)** stop hint.
 
 ## Supported game formats
 
@@ -298,7 +287,7 @@ For compatible titles, fakelib can be controlled globally or per game. In the we
 
 When both the game and a separate backport contain a `fakelib` directory, the cache combines their files. The backport wins on matching filenames. Global priority and emulator settings still apply. A selected `fakelib2` directory remains exclusive.
 
-Optional AMPR auto-update is controlled by `[emulators] auto_update_ampr` and is **off by default**. You may enable it when you want automatic update checks rather than managing the library manually.
+Optional AMPR auto-update is controlled by `[emulators] auto_update_ampr` and is **off by default**. You may enable it when you want automatic update checks rather than managing the library manually. `ampr_update_url` must use `https://`, and you can optionally pin a 64-character hex digest via `[emulators] ampr_sha256` to verify downloaded binaries before replacement. Note that TLS verification uses the bundled root certificates in `src/sm_ampr_ca.inc`, which must be updated when upstream CDN root CAs rotate.
 
 > [!IMPORTANT]
 > If ShadowMountPlus fakelib integration is enabled, **disable the standalone BackPork payload**. Running both can cause conflicts. Not every game needs a backport or fakelib override; start with defaults and change only what is needed.
@@ -381,7 +370,7 @@ To inspect the log, open:
 /data/shadowmount/debug.log
 ```
 
-Debug logging is enabled by default. You can change it with `[general] debug = on` or `off` in `config.ini`. For more detailed diagnostics, see [GitHub Issues](https://github.com/drakmor/ShadowMountPlus/issues) or the [Discord community](https://discord.gg/x2Ppvzwjhm).
+Debug logging is enabled by default and rotates automatically to `debug.log.1` when `debug.log` exceeds **5 MiB**. You can change it with `[general] debug = on` or `off` in `config.ini`. For more detailed diagnostics, see [GitHub Issues](https://github.com/drakmor/ShadowMountPlus/issues) or the [Discord community](https://discord.gg/x2Ppvzwjhm).
 
 > [!CAUTION]
 > Removing a game's data from the PS5's system settings may also delete related saves. Back up your data before using destructive troubleshooting steps.
