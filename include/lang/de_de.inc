@@ -7,7 +7,7 @@ static const char *const g_de_de[SM_L10N_COUNT] = {
     [SM_L10N_STARTUP_WEB] =
         "ShadowMount+ v%s\n© Drakmor und die Community\nSteuerung: http://%s:%u",
     /* English: ShadowMount+: scan depth %u enabled. */
-    [SM_L10N_SCAN_DEPTH_ENABLED] = "ShadowMount+: Scan-Tiefe %u ist aktiviert.",
+    [SM_L10N_SCAN_DEPTH_ENABLED] = "ShadowMount+: Scan-Tiefe %u aktiviert.",
     /* English: Backport overlay failed: %s\n%s\n0x%08X */
     [SM_L10N_BACKPORT_OVERLAY_FAILED] = "Backport-Overlay fehlgeschlagen: %s\n%s\n0x%08X",
     /* English: Emulators applied to game: %s */
@@ -17,9 +17,9 @@ static const char *const g_de_de[SM_L10N_COUNT] = {
     /* English: Backport applied: %s\nEmulators updated */
     [SM_L10N_GAME_BACKPORTED_EMULATORS_UPDATED] = "Backport angewendet: %s\nEmulatoren aktualisiert",
     /* English: Image mount rejected:\n%s\nCluster size is too small (%llu < %u).\nSaved image_sector override: %u.\nTry mounting again. */
-    [SM_L10N_IMAGE_REJECTED_CLUSTER_AUTOTUNED] = "Einbindung des Images abgelehnt:\n%s\nDie Clustergröße ist zu klein (%llu < %u).\nimage_sector-Überschreibung gespeichert: %u.\nVersuche es erneut.",
+    [SM_L10N_IMAGE_REJECTED_CLUSTER_AUTOTUNED] = "Image-Mount abgelehnt:\n%s\nClustergröße zu klein (%llu < %u).\nimage_sector-Überschreibung gespeichert: %u.\nBitte erneut versuchen.",
     /* English: Image mount rejected:\n%s\nCluster size is too small (%llu < %u).\nUse a larger cluster size in the image or lower sector size in config. */
-    [SM_L10N_IMAGE_REJECTED_CLUSTER_CONFIG] = "Einbindung des Images abgelehnt:\n%s\nDie Clustergröße ist zu klein (%llu < %u).\nVerwende im Image eine größere Clustergröße oder in der Konfiguration eine kleinere Sektorgröße.",
+    [SM_L10N_IMAGE_REJECTED_CLUSTER_CONFIG] = "Image-Mount abgelehnt:\n%s\nClustergröße zu klein (%llu < %u).\nIm Image eine größere Clustergröße oder in der Konfiguration eine kleinere Sektorgröße verwenden.",
     /* English: Register failed: %s (%s)\nAppInstallTitleDir unavailable */
     [SM_L10N_REGISTER_FAILED_UNAVAILABLE] = "Registrierung fehlgeschlagen: %s (%s)\nAppInstallTitleDir nicht verfügbar",
     /* English: Register failed: %s (%s)\nTitleDir bridge unavailable */
@@ -33,17 +33,17 @@ static const char *const g_de_de[SM_L10N_COUNT] = {
     /* English: Unknown */
     [SM_L10N_UNKNOWN] = "Unbekannt",
     /* English: Image mount failed: 0x%08X (%s)\n%s */
-    [SM_L10N_IMAGE_MOUNT_FAILED] = "Einbindung des Images fehlgeschlagen: 0x%08X (%s)\n%s",
+    [SM_L10N_IMAGE_MOUNT_FAILED] = "Image-Mount fehlgeschlagen: 0x%08X (%s)\n%s",
     /* English: Filesystem cluster size (%llu) is smaller than device sector size (%u) for %s */
     [SM_L10N_FS_CLUSTER_SMALL] = "Dateisystem-Clustergröße (%llu) ist kleiner als Gerätesektorgröße (%u) für %s",
     /* English: Mounted image is unreadable or damaged */
     [SM_L10N_IMAGE_UNREADABLE_DAMAGED] = "Gemountetes Image ist nicht lesbar oder beschädigt",
     /* English: Image cache full (%u entries), cannot track mount %s */
-    [SM_L10N_IMAGE_CACHE_FULL_TRACK] = "Image-Cache voll (%u Einträge), Einbindung %s kann nicht verfolgt werden",
+    [SM_L10N_IMAGE_CACHE_FULL_TRACK] = "Image-Cache voll (%u Einträge), Mount %s kann nicht verfolgt werden",
     /* English: Install failed: %s (%s)\nTimed out after 5 minutes */
     [SM_L10N_INSTALL_FAILED_TIMEOUT] = "Installation fehlgeschlagen: %s (%s)\nZeitüberschreitung nach 5 Minuten",
     /* English: Batch install queued (%d): */
-    [SM_L10N_BATCH_INSTALL_QUEUED] = "Batch-Installation eingereiht (%d):",
+    [SM_L10N_BATCH_INSTALL_QUEUED] = "Batch-Installation in Warteschlange (%d):",
     /* English: \n... and %d more */
     [SM_L10N_BATCH_INSTALL_AND_MORE] = "\n... und %d weitere",
     /* English: Batch install failed for %d app(s).\ncode=0x%08X */
@@ -63,13 +63,13 @@ static const char *const g_de_de[SM_L10N_COUNT] = {
     /* English: ShadowMount+: failed to install ShellCore hooks */
     [SM_L10N_SHELLCORE_HOOKS_FAILED] = "ShadowMount+: ShellCore-Hooks konnten nicht installiert werden",
     /* English: ShadowMount+: kstuff not found; waiting for it to start. */
-    [SM_L10N_KSTUFF_WAITING] = "ShadowMount+: kstuff nicht gefunden; warte auf den Start",
+    [SM_L10N_KSTUFF_WAITING] = "ShadowMount+: kstuff nicht gefunden; warte auf Start.",
     /* English: Target temperature %u °C → %u °C */
     [SM_L10N_TEMPERATURE_TRANSITION] = "Zieltemperatur %u °C → %u °C",
     /* English: External drive %s connected\nFree %llu.%llu GB of %llu.%llu (Block size %llu KB)\nGames on drive: %d%s */
-    [SM_L10N_USB_CONNECTED_SCANNING] = "Externes Laufwerk %s verbunden.\nFrei: %llu.%llu von %llu.%llu GB (Blockgröße %llu KB)\nSpiele auf dem Laufwerk: %d%s",
+    [SM_L10N_USB_CONNECTED_SCANNING] = "Externes Laufwerk %s verbunden\nFrei: %llu.%llu von %llu.%llu GB (Blockgröße %llu KB)\nSpiele auf dem Laufwerk: %d%s",
     /* English: \nFor maximum performance, use a cluster size of no more than 64 KB */
-    [SM_L10N_USB_CLUSTER_RECOMMENDATION] = "\nVerwenden Sie für maximale Leistung eine Clustergröße von höchstens 64 KB",
+    [SM_L10N_USB_CLUSTER_RECOMMENDATION] = "\nFür maximale Leistung eine Clustergröße von höchstens 64 KB verwenden",
     /* English: External drive %s disconnected */
     [SM_L10N_USB_DISCONNECTED] = "Externes Laufwerk %s getrennt",
     /* English: Game %s crashed. */
@@ -77,7 +77,7 @@ static const char *const g_de_de[SM_L10N_COUNT] = {
     /* English: Error in game %s:\n%s */
     [SM_L10N_GAME_ERROR] = "Fehler im Spiel %s:\n%s",
     /* English: External drive %s connected */
-    [SM_L10N_USB_CONNECTED] = "Externes Laufwerk %s verbunden.",
+    [SM_L10N_USB_CONNECTED] = "Externes Laufwerk %s verbunden",
     /* English: ShadowMount+\nCould not load configuration. Check\n%s */
-    [SM_L10N_CONFIG_LOAD_FAILED] = "ShadowMount+\nKonfiguration konnte nicht geladen werden. Siehe\n%s",
+    [SM_L10N_CONFIG_LOAD_FAILED] = "ShadowMount+\nKonfiguration konnte nicht geladen werden. Prüfe\n%s",
 };
