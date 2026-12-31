@@ -40,6 +40,8 @@ void sm_fakelib_game_on_exit(pid_t pid);
 // A zero deadline means no automatic cleanup is scheduled.
 uint64_t sm_fakelib_game_next_cleanup_us(void);
 void sm_fakelib_game_poll_cleanup(void);
+// Return true when an exited/aborted fakelib session still holds retained layers.
+bool sm_fakelib_game_has_pending_cleanup(void);
 // Unmount all tracked overlays during watcher shutdown.
 void sm_fakelib_game_shutdown(void);
 

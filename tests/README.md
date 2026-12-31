@@ -3,6 +3,7 @@ Host regression tests (Linux/WSL; no console connection):
 ```sh
 python3 tools/test_runtime_config.py --sanitize
 python3 tools/test_shellcore.py --sanitize
+python3 tools/test_sleep_lifecycle.py --sanitize
 ```
 
 The config test compiles the production implementation with host stubs for
@@ -13,3 +14,9 @@ The ShellCore tests cover actual ptrace results, credential restoration, hook
 repair, partial writes, failed rollback, detach failures and shutdown ownership.
 If ASan cannot initialize under WSL, prefix either Python command with
 `setarch x86_64 -R` to disable ASLR for that process.
+
+The sleep lifecycle tests exercise the watcher and the resource owners with
+a simulated clock, process events and mount failures. They cover late exits,
+retained games, process handoff, wake and stop during cleanup, bounded retries
+and USB teardown ordering. They run on the host without a console. Real
+suspend and resume still require hardware testing.

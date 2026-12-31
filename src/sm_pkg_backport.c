@@ -551,7 +551,7 @@ static bool cleanup_session_locked(pkg_backport_session_t *session,
 
 static void schedule_pkg_cleanup(pkg_backport_session_t *session) {
   int cleanup_errno = errno != 0 ? errno : EIO;
-  if (runtime_sleep_mode_active() || should_stop_requested()) {
+  if (should_stop_requested() || !session->installed || session->ready) {
     session->cleanup_next_us = 0;
     return;
   }
@@ -585,7 +585,10 @@ uint64_t sm_pkg_backport_next_cleanup_us(void) {
   uint64_t next_us = 0;
   pthread_mutex_lock(&g_pkg_backport_mutex);
   for (size_t i = 0; i < PKG_BACKPORT_MAX_SESSIONS; ++i) {
-    uint64_t due_us = g_pkg_backport_sessions[i].cleanup_next_us;
+    const pkg_backport_session_t *session = &g_pkg_backport_sessions[i];
+    if (!session->installed || session->ready)
+      continue;
+    uint64_t due_us = session->cleanup_next_us;
     if (due_us != 0 && (next_us == 0 || due_us < next_us))
       next_us = due_us;
   }
@@ -593,13 +596,32 @@ uint64_t sm_pkg_backport_next_cleanup_us(void) {
   return next_us;
 }
 
+bool sm_pkg_backport_has_pending_cleanup(void) {
+  bool pending = false;
+  pthread_mutex_lock(&g_pkg_backport_mutex);
+  for (size_t i = 0; i < PKG_BACKPORT_MAX_SESSIONS; ++i) {
+    if (g_pkg_backport_sessions[i].installed &&
+        !g_pkg_backport_sessions[i].ready) {
+      pending = true;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_pkg_backport_mutex);
+  return pending;
+}
+
 void sm_pkg_backport_poll_cleanup(void) {
   pthread_mutex_lock(&g_pkg_backport_mutex);
   uint64_t now_us = monotonic_time_us();
   for (size_t i = 0; i < PKG_BACKPORT_MAX_SESSIONS; ++i) {
     pkg_backport_session_t *session = &g_pkg_backport_sessions[i];
-    if (runtime_sleep_mode_active() || should_stop_requested()) {
+    if (should_stop_requested()) {
       session->cleanup_next_us = 0;
+      continue;
+    }
+    if (!session->installed || session->ready) {
+      session->cleanup_next_us = 0;
+      session->cleanup_deadline_us = 0;
       continue;
     }
     if (session->cleanup_next_us != 0 &&
