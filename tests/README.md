@@ -5,6 +5,7 @@ python3 tools/test_runtime_config.py --sanitize
 python3 tools/test_shellcore.py --sanitize
 python3 tools/test_scan_permissions.py
 python3 tools/test_exec_permissions.py
+python3 tools/test_module_publish.py
 python3 tools/test_shellcore_launch.py --sanitize
 python3 tools/test_sandbox_cleanup.py
 ```
@@ -23,3 +24,6 @@ discovery while keeping content scans and real I/O failures strict.
 
 The exec permission test checks that game executables gain only their missing
 execute bits, and that directories and symlink targets are left unchanged.
+
+The module publish test checks that a module is copied to its new name on volumes
+without hard links, also when link() returns the error number as in the PS5 SDK.
