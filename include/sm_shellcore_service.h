@@ -25,8 +25,8 @@ int sm_shellcore_unmount_title_runtime(const char *title_id);
 // Returns false while release is in progress or a managed owner is missing.
 bool sm_shellcore_service_bind_prepared_app(const char *title_id,
                                             uint32_t app_id, pid_t pid);
-// Reclaim an exit-pending mounted runtime for a same-app replacement PID after
-// resume before its deferred sandbox teardown releases the mount.
+// Only reuse an intact runtime for a same-app PID. Once teardown has begun,
+// wait for the old owner to clear and use normal launch preparation.
 bool sm_shellcore_service_reclaim_exited_app(const char *title_id,
                                              uint32_t *app_id_inout,
                                              pid_t pid);
@@ -55,6 +55,8 @@ bool sm_shellcore_ensure_title_runtime(const char *title_id);
 bool sm_shellcore_service_title_is_prepared(const char *title_id);
 // Return true while ShellCore owns any title mount prepared for launch or exit.
 bool sm_shellcore_service_has_prepared_mount(void);
+// Check all managed owners, including a live companion, before USB teardown.
+bool sm_shellcore_service_usb_suspend_blocked(void);
 // Unrelated work may run alongside any confirmed live game, regardless of focus.
 // Launch preparation, unknown ownership and pending exits remain blocking.
 bool sm_shellcore_background_work_blocked(void);
