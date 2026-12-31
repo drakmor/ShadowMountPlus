@@ -21,7 +21,7 @@ def main():
     defines = re.findall(r"^#define SHELLCORE_RELEASE_.*$", source, re.M)
     names = [
         "launch_preparation_pending_locked", "owner_release_blocked_locked",
-        "blocked_exit_owners_locked",
+        "blocked_exit_owners_locked", "resume_unblocked_exit_locked",
         "resume_unblocked_exited_owners_locked", "mount_owner_matches",
         "find_mount_owner_locked", "clear_mount_owner", "set_mount_owner",
         "reset_exit_retry_locked", "clear_unresolved_release_locked",
