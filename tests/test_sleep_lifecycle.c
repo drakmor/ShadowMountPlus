@@ -167,6 +167,10 @@ static unsigned infinite_kevent_waits;
 static unsigned max_kevent_calls;
 static bool break_on_infinite_wait;
 static bool flip_sleep_off_on_lock;
+static bool mount_locked, verify_mount_lock, resleep_before_second_release;
+static bool old_gone_on_resume;
+static pid_t publish_replayed_pid;
+static bool reuse_live_pid, replay_handoff;
 static bool flip_sleep_on_on_lock;
 static bool flip_stop_on_lock;
 static bool flip_scanner_off_on_lock;
@@ -187,6 +191,10 @@ static void remove_alive_pid(pid_t pid) {
   }
 }
 static bool is_pid_in_alive_set(pid_t pid) {
+  if (reuse_live_pid && pid == 122 && !sleeping)
+    return true;
+  if (pid == 122 && old_gone_on_resume && !sleeping)
+    return false;
   for (size_t i = 0; i < alive_pid_count; ++i) {
     if (alive_pids[i] == pid)
       return true;
@@ -207,6 +215,10 @@ static void sm_scanner_wake(void) { ++scanner_wakes; }
 static void wake_game_lifecycle_watcher(void) { ++wake_count; }
 static void log_debug(const char *fmt, ...) { (void)fmt; }
 static void runtime_mount_state_lock(void) {
+  assert(!mount_locked);
+  mount_locked = true;
+  if (resleep_before_second_release && shell_calls == 1)
+    sleeping = true;
   if (flip_sleep_off_on_lock) {
     sleeping = false;
     flip_sleep_off_on_lock = false;
@@ -224,7 +236,10 @@ static void runtime_mount_state_lock(void) {
     flip_scanner_off_on_lock = false;
   }
 }
-static void runtime_mount_state_unlock(void) {}
+static void runtime_mount_state_unlock(void) {
+  assert(mount_locked);
+  mount_locked = false;
+}
 static int sceKernelUsleep(unsigned int delay) {
   now_us += delay;
   ++sleep_delays;
@@ -252,6 +267,8 @@ static void sm_mdbg_game_handoff(pid_t old_pid, pid_t new_pid) {
 }
 static uint64_t sm_mdbg_next_wake_us(void) { return 0; }
 static bool is_data_mounted(const char *title_id) {
+  if (verify_mount_lock)
+    assert(mount_locked);
   return data_mounted_primary && title_id && strcmp(title_id, "PPSA12345") == 0;
 }
 static bool sm_shellcore_ensure_title_runtime(const char *title_id) {
@@ -451,7 +468,23 @@ static bool cleanup_session_locked(pkg_backport_session_t *session,
 }
 
 static void drain_game_lifecycle_wake_pipe(void) { ++drain_pipe_calls; }
+static void publish_active_game(pid_t pid, const char *title_id, uint32_t app_id);
+static bool dispatch_game_launch(int kq, pid_t pid, uint64_t exec_time_us,
+                                 const char *title_id, uint32_t app_id);
+static int claim_prepared_title(const char *title_id, bool request, bool *claimed);
+static void finish_prepared_title(const char *title_id, bool cancel_launch);
+
 static void handle_game_exec(int kq, pid_t pid) {
+  if (reuse_live_pid && pid == 122) {
+    bool claimed = false;
+    assert(!claim_prepared_title("PPSA54321", true, &claimed));
+    finish_prepared_title("PPSA54321", false);
+    assert(dispatch_game_launch(kq, pid, now_us, "PPSA54321", 44));
+  } else if (replay_handoff && pid == 456) {
+    assert(dispatch_game_launch(kq, pid, now_us, "PPSA12345", 33));
+  }
+  if (pid == publish_replayed_pid)
+    publish_active_game(pid, "PPSA54321", 44);
   (void)kq;
   if (sleeping)
     ++exec_while_sleeping;
@@ -608,6 +641,10 @@ static const char *const TID_PRIMARY = "PPSA12345";
 static const char *const TID_SECONDARY = "PPSA54321";
 
 static void seed_state(bool with_owner, bool in_sleep) {
+  assert(!mount_locked);
+  verify_mount_lock = resleep_before_second_release = old_gone_on_resume = false;
+  publish_replayed_pid = 0;
+  reuse_live_pid = replay_handoff = false;
   now_us = 1000000ull;
   sleeping = in_sleep;
   stop_requested_flag = false;
@@ -708,6 +745,7 @@ static void seed_state(bool with_owner, bool in_sleep) {
   memset(g_service.unresolved_release_errnos, 0,
          sizeof(g_service.unresolved_release_errnos));
   g_service.unresolved_release_overflow = false;
+  g_service.unresolved_release_waiting = false;
   if (with_owner) {
     set_mount_owner(&g_service.prepared, TID_PRIMARY);
     g_service.prepared.pid = 122;
@@ -1494,7 +1532,7 @@ static void test_note_exec_preservation_and_combined_flags(void) {
   simulate_watcher_loop(&watch_fd);
   assert(!has_exec_pid(459));
 
-  // Sleep re-enters mid-batch in drain_game_lifecycle_events_nowait -> remaining events preserved.
+  // A second suspend during replay preserves the rest of a drained batch.
   seed_state(true, false);
   flip_sleep_on_mid_drain = true;
   push_event((scheduled_event_t){
@@ -1512,9 +1550,13 @@ static void test_note_exec_preservation_and_combined_flags(void) {
   watch_fd = 55;
   sleep_lifecycle_state_t st = {0};
   assert(drain_game_lifecycle_events_nowait(44, &watch_fd, &st));
+  assert(!exec_log_count && g_deferred_sleep_exec_count == 2);
+  assert(g_pending_game_exit.active && g_pending_game_exit.pid == 122);
+  replay_deferred_sleep_execs(44);
   assert(sleeping && exec_while_sleeping == 0);
   assert(count_exec_pid(501) == 1 && !has_exec_pid(502));
   assert(g_deferred_sleep_exec_count == 1 && g_deferred_sleep_execs[0] == 502);
+  assert(process_sleep_cleanup_work(&st));
   assert(atomic_load(&g_active_game_pid) == 0 && !g_pending_game_exit.active);
 }
 
@@ -2074,7 +2116,180 @@ static void test_blocker_clears_at_retry_deadline(void) {
   assert(claim_prepared_title("PPSA77777", true, &claimed) == 0 && claimed);
 }
 
+static void test_reclaim_requires_untouched_stack(void) {
+  seed_state(true, true);
+  handle_game_exit_for_sleep(122, NULL);
+  // A busy base may still expose the game metadata after its overlay is gone.
+  shell_fail_count = 1;
+  assert(sm_shellcore_service_release_exited_titles() == EAGAIN);
+  sleeping = false;
+  assert(is_data_mounted(TID_PRIMARY));
+  uint32_t app = 33;
+  assert(!sm_shellcore_service_reclaim_exited_app(TID_PRIMARY, &app, 456));
+  bool claimed = false;
+  assert(claim_prepared_title(TID_PRIMARY, true, &claimed) == EBUSY);
+  assert(!dispatch_game_launch(44, 456, now_us, TID_PRIMARY, 33));
+  assert(!atomic_load(&g_active_game_pid) && g_service.prepared.pid == 122);
+  now_us += GAME_LIFECYCLE_POLL_INTERVAL_US;
+  assert(sm_shellcore_service_release_exited_titles() == 0);
+  assert(claim_prepared_title(TID_PRIMARY, true, &claimed) == 0 && claimed);
+
+  seed_state(true, true);
+  handle_game_exit_for_sleep(122, NULL);
+  sleeping = false;
+  verify_mount_lock = true;
+  flip_sleep_on_on_lock = true;
+  assert(!sm_shellcore_service_reclaim_exited_app(TID_PRIMARY, &app, 456));
+  assert(g_service.prepared.game_exited && g_service.prepared.pid == 122);
+  sleeping = false;
+  assert(sm_shellcore_service_reclaim_exited_app(TID_PRIMARY, &app, 456));
+  assert(g_service.prepared.pid == 456 && !mount_locked);
+}
+
+static void test_outgoing_and_reused_pid(void) {
+  seed_state(true, true);
+  handle_game_exit_for_sleep(122, NULL);
+  sleeping = false;
+  bool claimed = false;
+  assert(claim_prepared_title(TID_SECONDARY, true, &claimed) == 0 && claimed);
+  finish_prepared_title(TID_SECONDARY, false);
+  assert(sm_shellcore_service_bind_prepared_app(TID_SECONDARY, 44, 122));
+  uint32_t app = 33;
+  assert(!sm_shellcore_service_reclaim_exited_app(TID_PRIMARY, &app, 456));
+  assert(g_service.outgoing.game_exited && g_service.outgoing.pid == 122);
+  char title[MAX_TITLE_ID];
+  assert(sm_shellcore_service_note_game_exit(122, now_us, title));
+  assert(!strcmp(title, TID_SECONDARY));
+  assert(g_service.prepared.game_exited && g_service.outgoing.game_exited);
+}
+
+static void test_resume_reconciles_old_identity_first(void) {
+  for (int reused = 0; reused < 2; ++reused) {
+    seed_state(true, true);
+    old_gone_on_resume = !reused;
+    publish_replayed_pid = reused ? 122 : 456;
+    appinfo_pid = publish_replayed_pid;
+    appinfo_app_id = 44;
+    strlcpy(appinfo_title_id, TID_SECONDARY, sizeof(appinfo_title_id));
+    push_event((scheduled_event_t){
+        .at_us = 1100000,
+        .kev = {.ident = (uintptr_t)publish_replayed_pid,
+                .filter = EVFILT_PROC, .fflags = NOTE_EXEC},
+    });
+    push_event((scheduled_event_t){
+        .at_us = 2000000, .flip_sleep_off = true,
+        .kev = {.ident = 8, .filter = EVFILT_READ},
+    });
+    int fd = 55;
+    simulate_watcher_loop(&fd);
+    assert(count_exec_pid(publish_replayed_pid) == 1);
+    assert(atomic_load(&g_active_game_pid) == publish_replayed_pid);
+    assert(!strcmp(g_active_game_title_id, TID_SECONDARY));
+    assert(!mount_present_primary && shell_calls == 1);
+    // A stale resume snapshot can never finalize the replacement.
+    restore_suspended_game_on_resume(44, 122, TID_PRIMARY, 33);
+    assert(count_exec_pid(publish_replayed_pid) == 1);
+    assert(atomic_load(&g_active_game_pid) == publish_replayed_pid);
+  }
+}
+
+static void test_deferred_release_across_resleep(void) {
+  seed_state(false, false);
+  strlcpy(g_service.unresolved_releases[0], TID_PRIMARY, MAX_TITLE_ID);
+  g_service.unresolved_release_errnos[0] = EBUSY;
+  g_service.external_mutation_in_progress = true;
+  assert(sm_shellcore_service_release_exited_titles() == EBUSY);
+  g_service.external_mutation_in_progress = false;
+  sleeping = true;
+  assert(sm_shellcore_service_release_exited_titles() == EBUSY && !shell_calls);
+  sleeping = false;
+  assert(!sm_shellcore_service_release_exited_titles() && shell_calls == 1);
+
+  seed_state(false, false);
+  strlcpy(g_service.unresolved_releases[0], TID_PRIMARY, MAX_TITLE_ID);
+  strlcpy(g_service.unresolved_releases[1], TID_SECONDARY, MAX_TITLE_ID);
+  shell_fail_count = 1;
+  resleep_before_second_release = true;
+  unsigned before = scanner_wakes;
+  assert(sm_shellcore_service_release_exited_titles() == EBUSY);
+  assert(sleeping && shell_calls == 1 && scanner_wakes > before);
+  assert(!strcmp(g_service.unresolved_releases[1], TID_SECONDARY));
+}
+
+// The wake byte wins the first wait. An old process exit and an optional
+// replacement exec are already queued for the first nonblocking drain.
+static void test_resume_exit_before_replacement(void) {
+  for (int mode = 0; mode < 3; ++mode) {
+    seed_state(true, true);
+    replay_handoff = mode == 0;
+    reuse_live_pid = mode != 0;
+    if (reuse_live_pid) {
+      appinfo_app_id = 44;
+      strlcpy(appinfo_title_id, TID_SECONDARY, sizeof(appinfo_title_id));
+    }
+    if (mode == 2)
+      push_event((scheduled_event_t){
+          .at_us = 1100000, .kev = {.ident = 122, .filter = EVFILT_PROC,
+                                    .fflags = NOTE_EXEC},
+      });
+    push_event((scheduled_event_t){
+        .at_us = 2000000, .flip_sleep_off = true,
+        .kev = {.ident = 8, .filter = EVFILT_READ},
+    });
+    push_event((scheduled_event_t){
+        .at_us = 2000000,
+        .kev = {.ident = 122, .filter = EVFILT_PROC, .fflags = NOTE_EXIT},
+    });
+    if (replay_handoff)
+      push_event((scheduled_event_t){
+          .at_us = 2000000,
+          .kev = {.ident = 456, .filter = EVFILT_PROC, .fflags = NOTE_EXEC},
+      });
+    int fd = 55;
+    simulate_watcher_loop(&fd);
+    assert(!sleeping && !g_pending_game_exit.active);
+    if (replay_handoff) {
+      assert(atomic_load(&g_active_game_pid) == 456);
+      assert(mdbg_handoff_calls == 1 && mdbg_exit_calls == 0 && pkg_calls == 0);
+      assert(mount_present_primary && !shell_calls);
+    } else {
+      assert(count_exec_pid(122) == 1 && atomic_load(&g_active_game_pid) == 122);
+      assert(!strcmp(g_active_game_title_id, TID_SECONDARY));
+      assert(g_service.prepared.pid == 122 && !g_service.prepared.game_exited);
+      assert(mdbg_exit_calls == 1 && shell_calls == 1);
+    }
+  }
+}
+
+static void test_deferred_release_wakes_after_conflict(void) {
+  for (int launch = 0; launch <= 1; ++launch) {
+    seed_state(false, false);
+    strlcpy(g_service.unresolved_releases[0], TID_PRIMARY, MAX_TITLE_ID);
+    g_service.unresolved_release_errnos[0] = EBUSY;
+    g_service.external_mutation_in_progress = true;
+    if (launch)
+      strlcpy(g_service.pending_launch_title_id, TID_SECONDARY, MAX_TITLE_ID);
+    assert(sm_shellcore_service_release_exited_titles() == EBUSY);
+    unsigned before = wake_count;
+    sm_shellcore_end_external_mutation();
+    if (launch) {
+      assert(wake_count == before);
+      assert(!handle_launch_failed_request(TID_SECONDARY));
+    }
+    assert(wake_count == before + 1);
+    assert(!sm_shellcore_service_release_exited_titles() && shell_calls == 1);
+    sleeping = true;
+    assert(!sm_shellcore_service_release_exited_titles());
+  }
+}
+
 int main(void) {
+  test_resume_exit_before_replacement();
+  test_deferred_release_wakes_after_conflict();
+  test_reclaim_requires_untouched_stack();
+  test_outgoing_and_reused_pid();
+  test_resume_reconciles_old_identity_first();
+  test_deferred_release_across_resleep();
   test_blocker_clears_at_retry_deadline();
   test_exhausted_exit_during_switch();
   test_pending_signals_on_resume();

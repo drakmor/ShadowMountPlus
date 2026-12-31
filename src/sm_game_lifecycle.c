@@ -655,8 +655,19 @@ static bool handle_sleep_kevent(int kq, int *sandbox_watch_fd,
       if (runtime_sleep_mode_active()) {
         handle_game_exit_for_sleep(pid, state);
       } else if (!game_lifecycle_stop_requested()) {
-        // Sleep ended before delivery: preserve the awake handoff window.
-        remove_deferred_sleep_exec(pid);
+        // The event belongs to the old registration. A replacement may
+        // already have the same PID, even without a separate exec event.
+        if (!is_process_alive(pid)) {
+          remove_deferred_sleep_exec(pid);
+        } else if (atomic_load(&g_active_game_pid) == pid) {
+          char title[MAX_TITLE_ID];
+          uint32_t app = 0;
+          if (resolve_game_title_id(pid, title, &app) &&
+              is_supported_game_title_id(title) &&
+              !same_application_identity(title, app, g_active_game_title_id,
+                                         g_active_game_app_id))
+            queue_deferred_sleep_exec(pid);
+        }
         handle_game_exit(pid);
         if (state && state->suspended_game_pid == pid &&
             atomic_load(&g_active_game_pid) != pid) {
@@ -722,10 +733,10 @@ static bool drain_game_lifecycle_events_nowait(
     for (int i = 0; i < nev; ++i) {
       if (game_lifecycle_stop_requested())
         return true;
-      dispatch_awake_kevent(kq, sandbox_watch_fd, &events[i], state);
+      // Drain exits into the normal handoff window before binding any
+      // replacements, including execs that arrived earlier during sleep.
+      (void)handle_sleep_kevent(kq, sandbox_watch_fd, &events[i], state, NULL);
     }
-    if (!runtime_sleep_mode_active() && !game_lifecycle_stop_requested())
-      (void)sm_shellcore_service_release_exited_titles();
   }
   return true;
 }
@@ -1435,9 +1446,14 @@ static void restore_suspended_game_on_resume(int kq, pid_t suspended_pid,
                                              const char *suspended_title_id,
                                              uint32_t suspended_app_id) {
   if (suspended_pid <= 0 || atomic_load(&g_active_game_pid) != suspended_pid ||
+      !same_application_identity(g_active_game_title_id, g_active_game_app_id,
+                                 suspended_title_id, suspended_app_id) ||
       runtime_sleep_mode_active() || game_lifecycle_stop_requested()) {
     return;
   }
+  // Resolve the old owner before a deferred exec can replace it. A reused
+  // PID is dispatched once here instead of being replayed a second time.
+  remove_deferred_sleep_exec(suspended_pid);
   if (!is_process_alive(suspended_pid)) {
     handle_game_exit(suspended_pid);
     if (g_pending_game_exit.active && g_pending_game_exit.pid == suspended_pid)
@@ -1628,21 +1644,23 @@ static void *game_lifecycle_watcher_main(void *arg) {
       bool was_sleeping = sleep_state.active;
       memset(&sleep_state, 0, sizeof(sleep_state));
 
-      replay_deferred_sleep_execs(kq);
-      if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
-        continue;
       if (!drain_game_lifecycle_events_nowait(kq, &sandbox_watch_fd,
                                               &sleep_state))
         break;
       if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
         continue;
       if (was_sleeping) {
-        if (sandbox_watch_fd < 0)
-          sandbox_watch_fd = register_game_sandbox_watch(kq);
         restore_suspended_game_on_resume(kq, suspended_pid, suspended_title_id,
                                          suspended_app_id);
         if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
           continue;
+      }
+      replay_deferred_sleep_execs(kq);
+      if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+        continue;
+      if (was_sleeping) {
+        if (sandbox_watch_fd < 0)
+          sandbox_watch_fd = register_game_sandbox_watch(kq);
         (void)sm_fakelib_game_set_usb_suspended(false);
         (void)sm_shellcore_service_release_exited_titles();
       }

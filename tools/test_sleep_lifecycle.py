@@ -108,7 +108,7 @@ def build_and_run(root, sanitize, opt_level):
         functions(root, "src/sm_shellcore_service.c", [
             "launch_preparation_pending_locked", "owner_release_blocked_locked",
             "blocked_exit_owners_locked", "resume_unblocked_exit_locked",
-            "resume_unblocked_exited_owners_locked", "mount_owner_matches",
+            "take_deferred_release_wake_locked", "resume_unblocked_exited_owners_locked", "mount_owner_matches",
             "find_mount_owner_locked", "clear_mount_owner", "set_mount_owner",
             "reset_exit_retry_locked", "clear_unresolved_release_locked",
             "remember_unresolved_release_locked", "claim_prepared_title", "clear_owned_title",
@@ -118,7 +118,7 @@ def build_and_run(root, sanitize, opt_level):
             "release_title_runtime_expected", "release_title_runtime",
             "sm_shellcore_release_title_runtime",
             "sm_shellcore_service_bind_prepared_app",
-            "sm_shellcore_service_reclaim_exited_app",
+            "can_reclaim_owner_locked", "sm_shellcore_service_reclaim_exited_app",
             "sm_shellcore_service_note_game_exit",
             "sm_shellcore_service_next_exit_cleanup_us",
             "handle_unresolved_releases",
@@ -126,7 +126,7 @@ def build_and_run(root, sanitize, opt_level):
             "sm_shellcore_service_has_prepared_mount",
             "sm_shellcore_service_title_is_prepared",
             "reset_switch_title_mount",
-            "handle_launch_failed_request",
+            "handle_launch_failed_request", "sm_shellcore_end_external_mutation",
         ]),
         functions(root, "src/sm_game_lifecycle.c", [
             "published_game_active", "publish_background_game_state",
