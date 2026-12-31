@@ -61,12 +61,30 @@ static bool install_asset(const char *path, const unsigned char *data,
   return false;
 }
 
+// The launcher counts as installed only once app.db lists it. Its folder alone is
+// not enough: a registration that failed (for example AppInstallTitleDir being
+// unavailable at that boot) leaves the staged folder behind, and checking only
+// the folder then skips the launcher on every later start. If app.db can't be
+// read, fall back to the folder check so nothing is registered repeatedly.
+static bool shell_icon_registered(void) {
+  struct AppDbTitleList titles = {0};
+  if (!get_app_db_title_list_cached(&titles))
+    return is_installed(SM_SHELL_ICON_TITLE_ID);
+  bool registered = app_db_title_list_contains(&titles, SM_SHELL_ICON_TITLE_ID);
+  free_app_db_title_list(&titles);
+  return registered;
+}
+
 void sm_shell_icon_install_if_missing(void) {
-  if (is_installed(SM_SHELL_ICON_TITLE_ID)) {
+  if (shell_icon_registered()) {
     log_debug("  [SHELLICON] already installed: %s",
               SM_SHELL_ICON_TITLE_ID);
     return;
   }
+  if (is_installed(SM_SHELL_ICON_TITLE_ID))
+    log_debug("  [SHELLICON] folder present but not in app.db, registering "
+              "again: %s",
+              SM_SHELL_ICON_TITLE_ID);
 
   if (!ensure_directory(SM_SHELL_ICON_DIR) ||
       !ensure_directory(SM_SHELL_ICON_SCE_SYS_DIR)) {
