@@ -1995,7 +1995,46 @@ static void test_pending_signals_on_resume(void) {
   assert(g_lifecycle_signal_head == 1 && !exec_while_sleeping);
 }
 
+// A repeated launch of A can block its exit until the retry window expires.
+// Starting B then moves A out of the slot guarded by launch_pending.
+static void test_exhausted_exit_during_switch(void) {
+  for (int competing_release = 0; competing_release < 2; ++competing_release) {
+    seed_state(true, false);
+    bool claimed = false;
+    assert(claim_prepared_title(TID_PRIMARY, true, &claimed) == 0 && !claimed);
+    finish_prepared_title(TID_PRIMARY, false);
+    assert(g_service.launch_pending);
+    handle_game_exit(122);
+    finalize_pending_game_exit();
+    assert(sm_shellcore_service_release_exited_titles() == EAGAIN);
+    now_us += GAME_SANDBOX_CLEANUP_TIMEOUT_US;
+    assert(sm_shellcore_service_release_exited_titles() == EBUSY);
+    assert(g_service.prepared.release_retry_exhausted && shell_calls == 0);
+
+    if (competing_release)
+      strlcpy(g_service.releasing_title_id, "PPSA88888", MAX_TITLE_ID);
+    unsigned wakes = wake_count;
+    assert(claim_prepared_title(TID_SECONDARY, true, &claimed) == 0 && claimed);
+    assert(mount_owner_matches(&g_service.outgoing, TID_PRIMARY));
+    if (competing_release) {
+      assert(wake_count == wakes && g_service.outgoing.release_retry_exhausted);
+      assert(sm_shellcore_service_release_exited_titles() == EBUSY);
+      end_runtime_release("PPSA88888");
+    }
+    assert(wake_count == wakes + 1);
+    assert(!g_service.outgoing.release_retry_exhausted);
+    assert(sm_shellcore_service_release_exited_titles() == 0);
+    assert(shell_calls == 1 && !mount_present_primary);
+    assert(!g_service.outgoing.title_id[0]);
+    assert(mount_owner_matches(&g_service.prepared, TID_SECONDARY));
+    finish_prepared_title(TID_SECONDARY, false);
+    assert(sm_shellcore_service_bind_prepared_app(TID_SECONDARY, 44, 456));
+    assert(claim_prepared_title("PPSA77777", true, &claimed) == 0 && claimed);
+  }
+}
+
 int main(void) {
+  test_exhausted_exit_during_switch();
   test_pending_signals_on_resume();
   test_live_internal_and_m2_games();
   test_usb_game_policy_and_no_repeated_kill();

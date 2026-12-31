@@ -117,26 +117,26 @@ static unsigned blocked_exit_owners_locked(void) {
   return blocked;
 }
 
-static bool resume_unblocked_exited_owners_locked(unsigned was_blocked) {
-  if (g_service.stop_requested || !was_blocked)
+static bool resume_unblocked_exit_locked(shellcore_mount_owner_t *owner) {
+  if (g_service.stop_requested || !owner->game_exited ||
+      owner_release_blocked_locked(owner))
     return false;
+  if (owner->release_retry_exhausted) {
+    owner->release_retry_exhausted = false;
+    owner->release_blocked_attempts = 0;
+    owner->release_retry_deadline_us = 0;
+  } else if (!owner->release_retry_next_us || owner->release_retry_attempts) {
+    return false;
+  }
+  owner->release_retry_next_us = 0;
+  return true;
+}
+
+static bool resume_unblocked_exited_owners_locked(unsigned was_blocked) {
   bool wake_lifecycle = false;
   for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
-    shellcore_mount_owner_t *owner = g_mount_owners[i];
-    if (!(was_blocked & (1u << i)) || !owner->title_id[0] ||
-        !owner->game_exited || owner_release_blocked_locked(owner))
-      continue;
-    if (owner->release_retry_exhausted) {
-      owner->release_retry_exhausted = false;
-      owner->release_blocked_attempts = 0;
-      owner->release_retry_deadline_us = 0;
-      owner->release_retry_next_us = 0;
-      wake_lifecycle = true;
-    } else if (owner->release_retry_next_us != 0 &&
-               owner->release_retry_attempts == 0) {
-      owner->release_retry_next_us = 0;
-      wake_lifecycle = true;
-    }
+    if (was_blocked & (1u << i))
+      wake_lifecycle |= resume_unblocked_exit_locked(g_mount_owners[i]);
   }
   return wake_lifecycle;
 }
@@ -203,6 +203,7 @@ static int claim_prepared_title(const char *title_id, bool launch_request,
                                 bool *claimed_out) {
   bool changed = false;
   bool switched = false;
+  bool wake_lifecycle = false;
   char outgoing_title_id[MAX_TITLE_ID] = {0};
   if (claimed_out)
     *claimed_out = false;
@@ -227,7 +228,12 @@ static int claim_prepared_title(const char *title_id, bool launch_request,
       pthread_mutex_unlock(&g_service.mutex);
       return EBUSY;
     }
+    // A repeated launch blocks only the prepared slot. Moving its owner
+    // can remove that blocker without changing either launch flag.
+    bool was_blocked = owner_release_blocked_locked(&g_service.prepared);
     g_service.outgoing = g_service.prepared;
+    wake_lifecycle = was_blocked &&
+                     resume_unblocked_exit_locked(&g_service.outgoing);
     (void)strlcpy(outgoing_title_id, g_service.outgoing.title_id,
                   sizeof(outgoing_title_id));
     set_mount_owner(&g_service.prepared, title_id);
@@ -250,6 +256,8 @@ static int claim_prepared_title(const char *title_id, bool launch_request,
   pthread_mutex_unlock(&g_service.mutex);
   if (changed)
     sm_scanner_wake();
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
   if (switched) {
     log_debug("  [SHELLCORE] game switch prepared: outgoing=%s incoming=%s",
               outgoing_title_id, title_id);
