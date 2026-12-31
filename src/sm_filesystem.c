@@ -103,8 +103,10 @@ static bool read_mount_link_file(const char *lnk_path, char *out,
     return false;
 
   if (!fgets(out, (int)out_size, f)) {
+    int read_errno = ferror(f) ? (errno != 0 ? errno : EIO) : 0;
     fclose(f);
     out[0] = '\0';
+    errno = read_errno;
     return false;
   }
 
@@ -118,11 +120,16 @@ static bool read_mount_link_file(const char *lnk_path, char *out,
 
   if (truncated) {
     out[0] = '\0';
+    errno = ENAMETOOLONG;
     return false;
   }
 
   out[len] = '\0';
-  return out[0] != '\0';
+  if (out[0] == '\0') {
+    errno = 0;
+    return false;
+  }
+  return true;
 }
 
 static void build_title_link_path(const char *title_id, const char *filename,
@@ -161,7 +168,14 @@ static bool for_each_title_app_dir(const char *open_error_context,
 
   bool completed = true;
   struct dirent *entry;
-  while ((entry = readdir(d)) != NULL) {
+  while (true) {
+    errno = 0;
+    entry = readdir(d);
+    if (!entry) {
+      if (errno != 0)
+        completed = false;
+      break;
+    }
     if (stop_on_signal && should_stop_requested()) {
       completed = false;
       break;
@@ -1424,18 +1438,42 @@ typedef struct {
   bool force_remove_matching_source;
   bool match_usb_sources;
   bool preserve_mount_links;
+  bool all_unmounted;
 } cleanup_mount_links_ctx_t;
 
 static bool cleanup_mount_links_entry(const char *title_id,
                                       const title_link_paths_t *paths,
                                       void *ctx_ptr) {
   cleanup_mount_links_ctx_t *ctx = (cleanup_mount_links_ctx_t *)ctx_ptr;
+  if (ctx->match_usb_sources &&
+      (!runtime_sleep_mode_active() || should_stop_requested())) {
+    ctx->all_unmounted = false;
+    return false;
+  }
   if (sm_shellcore_title_is_protected(title_id))
     return true;
 
   struct stat lst;
-  if (stat(paths->mount_link, &lst) != 0 || !S_ISREG(lst.st_mode))
+  errno = 0;
+  if (stat(paths->mount_link, &lst) != 0) {
+    int stat_errno = errno;
+    if (ctx->match_usb_sources && stat_errno != ENOENT &&
+        stat_errno != ENOTDIR) {
+      ctx->all_unmounted = false;
+      log_debug("  [LINK] USB suspend stat failed for %s: %s",
+                paths->mount_link,
+                stat_errno != 0 ? strerror(stat_errno) : "unknown error");
+    }
     return true;
+  }
+  if (!S_ISREG(lst.st_mode)) {
+    if (ctx->match_usb_sources) {
+      ctx->all_unmounted = false;
+      log_debug("  [LINK] USB suspend unexpected non-regular mount link: %s",
+                paths->mount_link);
+    }
+    return true;
+  }
 
   char source_path[MAX_PATH];
   char image_source_path[MAX_PATH];
@@ -1444,7 +1482,18 @@ static bool cleanup_mount_links_entry(const char *title_id,
   bool has_image_source = false;
   bool should_remove = false;
   bool matches_removed_source = false;
+  errno = 0;
   if (!read_mount_link_file(paths->mount_link, source_path, sizeof(source_path))) {
+    int read_errno = errno;
+    if (ctx->match_usb_sources) {
+      if (read_errno != ENOENT && read_errno != ENOTDIR) {
+        ctx->all_unmounted = false;
+        log_debug("  [LINK] USB suspend read failed for %s: %s",
+                  paths->mount_link,
+                  read_errno != 0 ? strerror(read_errno) : "invalid link");
+      }
+      return true;
+    }
     should_remove = true;
   } else {
     has_image_source =
@@ -1456,8 +1505,19 @@ static bool cleanup_mount_links_entry(const char *title_id,
       matches_removed_source =
           is_usb_storage_path(source_path) ||
           (has_image_source && is_usb_storage_path(image_source_path));
-      if (!matches_removed_source)
+      if (!matches_removed_source) {
+        if (!has_image_source && is_under_image_mount_base(source_path)) {
+          title_mount_state_t state;
+          memset(&state, 0, sizeof(state));
+          if (!inspect_title_stack(title_id, source_path, NULL, &state) ||
+              state.has_our_nullfs) {
+            ctx->all_unmounted = false;
+            log_debug("  [LINK] USB suspend backing image unknown for %s (%s)",
+                      title_id, source_path);
+          }
+        }
         return true;
+      }
       should_remove = true;
     } else if (ctx->removed_source_root && ctx->removed_source_root[0] != '\0') {
       matches_removed_source =
@@ -1487,6 +1547,7 @@ static bool cleanup_mount_links_entry(const char *title_id,
     bool inspected = inspect_title_stack(title_id, source_path,
                                          ctx->removed_source_root, &state);
     if (!inspected) {
+      ctx->all_unmounted = false;
       log_debug("  [LINK] keeping mount link for %s: mount state unavailable",
                 title_id);
       return true;
@@ -1502,11 +1563,18 @@ static bool cleanup_mount_links_entry(const char *title_id,
 
     if (stack_matches_link && !top_is_ours) {
       keep_mount_link = true;
+      ctx->all_unmounted = false;
       log_debug("  [LINK] keeping mount link for %s: stack still active but "
                 "top layer is not ours", state.system_ex_path);
     } else if (top_is_ours && stack_matches_link) {
+      if (ctx->match_usb_sources &&
+          (!runtime_sleep_mode_active() || should_stop_requested())) {
+        ctx->all_unmounted = false;
+        return false;
+      }
       if (!ctx->preserve_mount_links) {
         if (rename(paths->mount_link, paths->staged_mount_link) != 0) {
+          ctx->all_unmounted = false;
           log_debug("  [LINK] stage failed for %s: %s", paths->mount_link,
                     strerror(errno));
           return true;
@@ -1515,6 +1583,7 @@ static bool cleanup_mount_links_entry(const char *title_id,
       }
       if (!unmount_controlled_mount_stack(state.system_ex_path)) {
         keep_mount_link = true;
+        ctx->all_unmounted = false;
         log_debug("  [LINK] failed to unmount mount stack for %s",
                   state.system_ex_path);
       } else if (ctx->match_usb_sources) {
@@ -1583,16 +1652,24 @@ void cleanup_mount_links_for_source_unmount(const char *source_root) {
                          cleanup_mount_links_entry, &ctx);
 }
 
-void cleanup_usb_mount_links_for_suspend(void) {
+bool cleanup_usb_mount_links_for_suspend(void) {
+  if (!runtime_sleep_mode_active() || should_stop_requested())
+    return false;
   cleanup_mount_links_ctx_t ctx = {
       .removed_source_root = NULL,
       .unmount_system_ex_bind = true,
       .force_remove_matching_source = false,
       .match_usb_sources = true,
       .preserve_mount_links = true,
+      .all_unmounted = true,
   };
-  for_each_title_app_dir(" during USB suspend cleanup", false,
-                         cleanup_mount_links_entry, &ctx);
+  if (!for_each_title_app_dir(" during USB suspend cleanup", false,
+                              cleanup_mount_links_entry, &ctx)) {
+    ctx.all_unmounted = false;
+  }
+  if (!runtime_sleep_mode_active() || should_stop_requested())
+    return false;
+  return ctx.all_unmounted;
 }
 
 static bool shutdown_title_mounts_entry(const char *title_id,

@@ -72,8 +72,9 @@ void cleanup_mount_links(const char *removed_source_root,
                          bool unmount_system_ex_bind);
 // Unmount and remove title links that point under a source root.
 void cleanup_mount_links_for_source_unmount(const char *source_root);
-// Unmount and remove title links backed by USB sources or USB-backed images.
-void cleanup_usb_mount_links_for_suspend(void);
+// Unmount runtime stacks backed by USB sources or USB-backed images for sleep.
+// Returns true only when every matching USB-backed mount stack was released.
+bool cleanup_usb_mount_links_for_suspend(void);
 // Recursively copy a directory tree.
 int copy_dir(const char *src, const char *dst);
 // Merge a directory tree and set mode as each destination entry is created.
