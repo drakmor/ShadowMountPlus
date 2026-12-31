@@ -45,6 +45,9 @@ int sm_vfs_access(const char *path, int mode);
 int sm_vfs_chmod(const char *path, mode_t mode);
 int sm_vfs_fchmod(int fd, mode_t mode);
 int sm_vfs_remote_fd(int fd);
+/* Read size that keeps parallel SMB sessions busy; use it for large sequential
+ * SMB sources instead of the native copy buffer size. */
+#define SM_VFS_SMB_PARALLEL_CHUNK (16u * 1024u * 1024u)
 
 char *sm_vfs_realpath(const char *path, char *out);
 int sm_vfs_fdatasync(int fd);
