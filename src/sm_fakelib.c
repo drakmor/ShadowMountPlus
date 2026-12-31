@@ -2012,7 +2012,8 @@ static bool cleanup_fakelib_mount(void) {
 
 static void schedule_fakelib_cleanup(void) {
   int cleanup_errno = errno;
-  if (runtime_sleep_mode_active() || should_stop_requested()) {
+  if (should_stop_requested() || !fakelib_session_active() ||
+      g_fakelib_mount.mounts_ready) {
     g_fakelib_mount.cleanup_next_us = 0;
     return;
   }
@@ -2046,15 +2047,31 @@ static void schedule_fakelib_cleanup(void) {
 
 uint64_t sm_fakelib_game_next_cleanup_us(void) {
   pthread_mutex_lock(&g_fakelib_mutex);
-  uint64_t next_us = g_fakelib_mount.cleanup_next_us;
+  uint64_t next_us =
+      (!fakelib_session_active() || g_fakelib_mount.mounts_ready)
+          ? 0
+          : g_fakelib_mount.cleanup_next_us;
   pthread_mutex_unlock(&g_fakelib_mutex);
   return next_us;
 }
 
+bool sm_fakelib_game_has_pending_cleanup(void) {
+  pthread_mutex_lock(&g_fakelib_mutex);
+  bool pending = fakelib_session_active() && !g_fakelib_mount.mounts_ready;
+  pthread_mutex_unlock(&g_fakelib_mutex);
+  return pending;
+}
+
 void sm_fakelib_game_poll_cleanup(void) {
   pthread_mutex_lock(&g_fakelib_mutex);
-  if (runtime_sleep_mode_active() || should_stop_requested()) {
+  if (should_stop_requested()) {
     g_fakelib_mount.cleanup_next_us = 0;
+    pthread_mutex_unlock(&g_fakelib_mutex);
+    return;
+  }
+  if (!fakelib_session_active() || g_fakelib_mount.mounts_ready) {
+    g_fakelib_mount.cleanup_next_us = 0;
+    g_fakelib_mount.cleanup_deadline_us = 0;
     pthread_mutex_unlock(&g_fakelib_mutex);
     return;
   }

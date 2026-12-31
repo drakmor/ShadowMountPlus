@@ -4,7 +4,6 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/event.h>
-#include <sys/select.h>
 
 #include "sm_appdb.h"
 #include "sm_fan.h"
@@ -41,6 +40,23 @@ typedef struct {
   char title_id[MAX_TITLE_ID];
 } pending_game_exit_t;
 
+typedef struct {
+  bool done;
+  bool exhausted;
+  uint64_t next_us;
+  uint64_t deadline_us;
+} sleep_retry_state_t;
+
+typedef struct {
+  bool active;
+  bool entry_done;
+  sleep_retry_state_t usb_alias;
+  sleep_retry_state_t usb_sources;
+  pid_t suspended_game_pid;
+  uint32_t suspended_game_app_id;
+  char suspended_game_title_id[MAX_TITLE_ID];
+} sleep_lifecycle_state_t;
+
 typedef enum {
   GAME_HANDOFF_NONE,
   GAME_HANDOFF_COMPLETE,
@@ -74,6 +90,8 @@ static _Atomic bool g_game_exit_handoff_pending = false;
 static _Atomic uint64_t g_background_game_state = GAME_BACKGROUND_IDLE;
 static uint32_t g_active_game_app_id = 0;
 static pending_game_exit_t g_pending_game_exit;
+static pid_t g_deferred_sleep_execs[MAX_PENDING_GAME_EXEC_CANDIDATES];
+static size_t g_deferred_sleep_exec_count = 0;
 // Retain the last focus after consumption; publish its identity and validity
 // together so a concurrent update cannot combine two different observations.
 static _Atomic uint64_t g_app_focus_state;
@@ -181,13 +199,81 @@ static void handle_pending_app_focus(void) {
   sm_fan_apply_game_target(g_active_game_title_id);
 }
 
-static bool snapshot_active_game(pid_t pid, char title_id[MAX_TITLE_ID]) {
+static bool game_lifecycle_stop_requested(void) {
+  return atomic_load_explicit(&g_game_lifecycle_stop_requested,
+                              memory_order_relaxed) ||
+         should_stop_requested();
+}
+
+static bool snapshot_active_game_with_app(pid_t pid,
+                                          char title_id[MAX_TITLE_ID],
+                                          uint32_t *app_id_out) {
   title_id[0] = '\0';
+  if (app_id_out)
+    *app_id_out = 0;
   if (pid <= 0 || atomic_load(&g_active_game_pid) != pid ||
       g_active_game_title_id[0] == '\0')
     return false;
   (void)strlcpy(title_id, g_active_game_title_id, MAX_TITLE_ID);
+  if (app_id_out)
+    *app_id_out = g_active_game_app_id;
   return true;
+}
+
+static bool snapshot_active_game(pid_t pid, char title_id[MAX_TITLE_ID]) {
+  return snapshot_active_game_with_app(pid, title_id, NULL);
+}
+
+static void clear_deferred_sleep_execs(void) {
+  g_deferred_sleep_exec_count = 0;
+}
+
+static void queue_deferred_sleep_exec(pid_t pid) {
+  if (pid <= 0)
+    return;
+  for (size_t i = 0; i < g_deferred_sleep_exec_count; ++i) {
+    if (g_deferred_sleep_execs[i] == pid)
+      return;
+  }
+  if (g_deferred_sleep_exec_count >= MAX_PENDING_GAME_EXEC_CANDIDATES) {
+    log_debug("  [SLEEP] replacing oldest deferred exec pid=%ld with pid=%ld",
+              (long)g_deferred_sleep_execs[0], (long)pid);
+    memmove(&g_deferred_sleep_execs[0], &g_deferred_sleep_execs[1],
+            (MAX_PENDING_GAME_EXEC_CANDIDATES - 1u) *
+                sizeof(g_deferred_sleep_execs[0]));
+    g_deferred_sleep_exec_count = MAX_PENDING_GAME_EXEC_CANDIDATES - 1u;
+  }
+  g_deferred_sleep_execs[g_deferred_sleep_exec_count++] = pid;
+}
+
+static void remove_deferred_sleep_exec(pid_t pid) {
+  if (pid <= 0)
+    return;
+  for (size_t i = 0; i < g_deferred_sleep_exec_count; ++i) {
+    if (g_deferred_sleep_execs[i] != pid)
+      continue;
+    --g_deferred_sleep_exec_count;
+    if (i < g_deferred_sleep_exec_count) {
+      memmove(&g_deferred_sleep_execs[i], &g_deferred_sleep_execs[i + 1u],
+              (g_deferred_sleep_exec_count - i) *
+                  sizeof(g_deferred_sleep_execs[0]));
+    }
+    return;
+  }
+}
+
+static void replay_deferred_sleep_execs(int kq) {
+  while (g_deferred_sleep_exec_count > 0) {
+    if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+      return;
+    pid_t pid = g_deferred_sleep_execs[0];
+    --g_deferred_sleep_exec_count;
+    if (g_deferred_sleep_exec_count > 0) {
+      memmove(&g_deferred_sleep_execs[0], &g_deferred_sleep_execs[1],
+              g_deferred_sleep_exec_count * sizeof(g_deferred_sleep_execs[0]));
+    }
+    handle_game_exec(kq, pid);
+  }
 }
 
 static bool title_is_usb_backed(const char *title_id, const char *source_path,
@@ -198,6 +284,17 @@ static bool title_is_usb_backed(const char *title_id, const char *source_path,
     return true;
   }
   return has_mount_link && is_usb_storage_path(source_path);
+}
+
+static bool active_game_is_usb_backed(void) {
+  pid_t pid = atomic_load(&g_active_game_pid);
+  char title_id[MAX_TITLE_ID];
+  if (!snapshot_active_game(pid, title_id))
+    return false;
+  char source_path[MAX_PATH];
+  bool has_mount_link =
+      read_mount_link(title_id, source_path, sizeof(source_path));
+  return title_is_usb_backed(title_id, source_path, has_mount_link);
 }
 
 static uint64_t min_nonzero_u64(uint64_t a, uint64_t b) {
@@ -396,14 +493,18 @@ static bool dispatch_game_launch(int kq, pid_t pid, uint64_t exec_time_us,
   if (same_process && app_id == 0)
     app_id = g_active_game_app_id;
 
-  if ((!same_process ||
-       !sm_shellcore_service_title_is_prepared(title_id) ||
-       !is_data_mounted(title_id)) &&
-      !sm_shellcore_ensure_title_runtime(title_id)) {
-    return false;
+  bool reclaimed = !same_process &&
+      sm_shellcore_service_reclaim_exited_app(title_id, &app_id, pid);
+  if (!reclaimed) {
+    if ((!same_process ||
+         !sm_shellcore_service_title_is_prepared(title_id) ||
+         !is_data_mounted(title_id)) &&
+        !sm_shellcore_ensure_title_runtime(title_id)) {
+      return false;
+    }
+    if (!sm_shellcore_service_bind_prepared_app(title_id, app_id, pid))
+      return false;
   }
-  if (!sm_shellcore_service_bind_prepared_app(title_id, app_id, pid))
-    return false;
 
   publish_active_game(pid, title_id, app_id);
   if (!same_process) {
@@ -463,12 +564,137 @@ static void drain_game_lifecycle_wake_pipe(void) {
   }
 }
 
-static bool drain_game_lifecycle_events_nowait(int kq) {
+static void handle_sandbox_watch_event(int kq, int *sandbox_watch_fd,
+                                       unsigned int fflags) {
+  if (!sandbox_watch_fd || *sandbox_watch_fd < 0)
+    return;
+  if ((fflags & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE)) == 0)
+    return;
+  log_debug("  [GAME] sandbox watcher invalidated (fflags=0x%x); re-registering",
+            fflags);
+  close(*sandbox_watch_fd);
+  *sandbox_watch_fd = register_game_sandbox_watch(kq);
+}
+
+static void clear_suspended_game_snapshot(sleep_lifecycle_state_t *state) {
+  if (!state)
+    return;
+  state->suspended_game_pid = 0;
+  state->suspended_game_app_id = 0;
+  state->suspended_game_title_id[0] = '\0';
+}
+
+static void handle_game_exit_for_sleep(pid_t pid,
+                                       sleep_lifecycle_state_t *state) {
+  remove_deferred_sleep_exec(pid);
+  bool had_active = atomic_load(&g_active_game_pid) == pid;
+  handle_game_exit(pid);
+  if (g_pending_game_exit.active)
+    finalize_pending_game_exit();
+  if (state && state->suspended_game_pid == pid &&
+      atomic_load(&g_active_game_pid) != pid) {
+    clear_suspended_game_snapshot(state);
+  }
+  if (state && had_active && !state->usb_sources.done) {
+    memset(&state->usb_alias, 0, sizeof(state->usb_alias));
+    memset(&state->usb_sources, 0, sizeof(state->usb_sources));
+  }
+}
+
+static bool handle_sleep_kevent(int kq, int *sandbox_watch_fd,
+                                const struct kevent *event,
+                                sleep_lifecycle_state_t *state,
+                                pid_t *exited_pid_out) {
+  if (exited_pid_out)
+    *exited_pid_out = 0;
+  if (event->filter == EVFILT_READ &&
+      event->ident == (uintptr_t)g_game_lifecycle_wake_pipe[0]) {
+    drain_game_lifecycle_wake_pipe();
+    return true;
+  }
+  if (sandbox_watch_fd && *sandbox_watch_fd >= 0 &&
+      event->filter == EVFILT_VNODE &&
+      event->ident == (uintptr_t)*sandbox_watch_fd) {
+    handle_sandbox_watch_event(kq, sandbox_watch_fd, event->fflags);
+    return true;
+  }
+  if (event->filter == EVFILT_PROC) {
+    if ((event->fflags & NOTE_TRACKERR) != 0)
+      log_debug("  [GAME] NOTE_TRACKERR for pid=%ld", (long)event->ident);
+    pid_t pid = (pid_t)event->ident;
+    bool has_exec = (event->fflags & NOTE_EXEC) != 0;
+    bool has_exit = (event->fflags & NOTE_EXIT) != 0;
+    if (has_exec && !has_exit)
+      queue_deferred_sleep_exec(pid);
+    if (has_exit) {
+      if (runtime_sleep_mode_active()) {
+        handle_game_exit_for_sleep(pid, state);
+      } else if (!game_lifecycle_stop_requested()) {
+        // The event belongs to the old registration. A replacement may
+        // already have the same PID, even without a separate exec event.
+        if (!is_process_alive(pid)) {
+          remove_deferred_sleep_exec(pid);
+        } else if (atomic_load(&g_active_game_pid) == pid) {
+          char title[MAX_TITLE_ID];
+          uint32_t app = 0;
+          if (resolve_game_title_id(pid, title, &app) &&
+              is_supported_game_title_id(title) &&
+              !same_application_identity(title, app, g_active_game_title_id,
+                                         g_active_game_app_id))
+            queue_deferred_sleep_exec(pid);
+        }
+        handle_game_exit(pid);
+        if (state && state->suspended_game_pid == pid &&
+            atomic_load(&g_active_game_pid) != pid) {
+          clear_suspended_game_snapshot(state);
+        }
+      }
+      if (exited_pid_out)
+        *exited_pid_out = pid;
+    }
+    return true;
+  }
+  return false;
+}
+
+static void dispatch_awake_kevent(int kq, int *sandbox_watch_fd,
+                                  const struct kevent *event,
+                                  sleep_lifecycle_state_t *state) {
+  if (game_lifecycle_stop_requested())
+    return;
+  if (runtime_sleep_mode_active()) {
+    (void)handle_sleep_kevent(kq, sandbox_watch_fd, event, state, NULL);
+    return;
+  }
+  if (event->filter == EVFILT_READ &&
+      event->ident == (uintptr_t)g_game_lifecycle_wake_pipe[0]) {
+    drain_game_lifecycle_wake_pipe();
+  } else if (sandbox_watch_fd && *sandbox_watch_fd >= 0 &&
+             event->filter == EVFILT_VNODE &&
+             event->ident == (uintptr_t)*sandbox_watch_fd) {
+    handle_sandbox_watch_event(kq, sandbox_watch_fd, event->fflags);
+  } else if (event->filter == EVFILT_PROC) {
+    if ((event->fflags & NOTE_TRACKERR) != 0)
+      log_debug("  [GAME] NOTE_TRACKERR for pid=%ld", (long)event->ident);
+    pid_t pid = (pid_t)event->ident;
+    if ((event->fflags & NOTE_EXEC) != 0)
+      handle_game_exec(kq, pid);
+    if ((event->fflags & NOTE_EXIT) != 0) {
+      if (runtime_sleep_mode_active())
+        handle_game_exit_for_sleep(pid, state);
+      else if (!game_lifecycle_stop_requested())
+        handle_game_exit(pid);
+    }
+  }
+}
+
+static bool drain_game_lifecycle_events_nowait(
+    int kq, int *sandbox_watch_fd, sleep_lifecycle_state_t *state) {
   struct kevent events[16];
   struct timespec timeout;
   memset(&timeout, 0, sizeof(timeout));
 
-  while (true) {
+  while (!runtime_sleep_mode_active() && !game_lifecycle_stop_requested()) {
     int nev = kevent(kq, NULL, 0, events, sizeof(events) / sizeof(events[0]),
                      &timeout);
     if (nev < 0) {
@@ -480,15 +706,14 @@ static bool drain_game_lifecycle_events_nowait(int kq) {
     if (nev == 0)
       return true;
     for (int i = 0; i < nev; ++i) {
-      if (events[i].filter == EVFILT_PROC) {
-        if ((events[i].fflags & NOTE_EXEC) != 0)
-          handle_game_exec(kq, (pid_t)events[i].ident);
-        if ((events[i].fflags & NOTE_EXIT) != 0)
-          handle_game_exit((pid_t)events[i].ident);
-      }
+      if (game_lifecycle_stop_requested())
+        return true;
+      // Drain exits into the normal handoff window before binding any
+      // replacements, including execs that arrived earlier during sleep.
+      (void)handle_sleep_kevent(kq, sandbox_watch_fd, &events[i], state, NULL);
     }
-    (void)sm_shellcore_service_release_exited_titles();
   }
+  return true;
 }
 
 static void set_game_lifecycle_start_result(bool success) {
@@ -639,7 +864,8 @@ static const struct timespec *compute_game_wait_timeout(
   next_wake_us = min_nonzero_u64(next_wake_us,
                                 sm_pkg_backport_next_cleanup_us());
   next_wake_us = min_nonzero_u64(
-      next_wake_us, sm_shellcore_service_next_exit_cleanup_us(now_us));
+      next_wake_us,
+      sm_shellcore_service_next_exit_cleanup_us(now_us, sandbox_watch_active));
   if (next_wake_us == 0)
     return NULL;
 
@@ -766,10 +992,15 @@ static void finalize_game_exit(pid_t pid, uint64_t exit_time_us,
   const char *exited_title_id =
       owned_exit ? owned_title_id : fallback_title_id;
   if (exited_title_id && exited_title_id[0] != '\0') {
-    int snd0_updates = normalize_snd0info_for_title(exited_title_id);
-    if (snd0_updates >= 0)
-      log_debug("  [DB] snd0info normalized after game exit rows=%d title=%s",
-                snd0_updates, exited_title_id);
+    if (runtime_sleep_mode_active()) {
+      log_debug("  [DB] skipping snd0info normalize during sleep: title=%s",
+                exited_title_id);
+    } else if (!game_lifecycle_stop_requested()) {
+      int snd0_updates = normalize_snd0info_for_title(exited_title_id);
+      if (snd0_updates >= 0)
+        log_debug("  [DB] snd0info normalized after game exit rows=%d title=%s",
+                  snd0_updates, exited_title_id);
+    }
   }
 }
 
@@ -864,13 +1095,14 @@ static void handle_game_exit(pid_t pid) {
   finalize_game_exit(pid, 0, NULL);
 }
 
-static bool terminate_game_for_sleep(int kq, pid_t pid, const char *title_id,
-                                     const char *reason) {
+static bool terminate_game_for_sleep(int kq, int *sandbox_watch_fd, pid_t pid,
+                                     const char *title_id, const char *reason,
+                                     sleep_lifecycle_state_t *state) {
+  if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+    return false;
   if (kill(pid, SIGKILL) != 0) {
     if (errno == ESRCH) {
-      handle_game_exit(pid);
-      if (g_pending_game_exit.active && g_pending_game_exit.pid == pid)
-        finalize_pending_game_exit();
+      handle_game_exit_for_sleep(pid, state);
       return true;
     }
     log_debug("  [SLEEP] failed to kill %s game: %s pid=%ld: %s", reason,
@@ -883,13 +1115,22 @@ static bool terminate_game_for_sleep(int kq, pid_t pid, const char *title_id,
   uint64_t now_us = monotonic_time_us();
   uint64_t deadline_us =
       now_us == 0 ? 0 : now_us + GAME_SLEEP_EXIT_TIMEOUT_US;
-  while (!atomic_load_explicit(&g_game_lifecycle_stop_requested,
-                               memory_order_relaxed) &&
-         !should_stop_requested()) {
+  unsigned int fallback_polls = 0;
+  const unsigned int max_fallback_polls =
+      GAME_SLEEP_EXIT_TIMEOUT_US / GAME_LIFECYCLE_POLL_INTERVAL_US;
+  while (runtime_sleep_mode_active() && !game_lifecycle_stop_requested()) {
+    now_us = monotonic_time_us();
+    uint64_t wait_us = GAME_LIFECYCLE_POLL_INTERVAL_US;
+    if (deadline_us != 0 && now_us != 0) {
+      if (now_us >= deadline_us)
+        wait_us = 0;
+      else if (deadline_us - now_us < wait_us)
+        wait_us = deadline_us - now_us;
+    }
     struct kevent event;
     struct timespec timeout = {
-        .tv_sec = 0,
-        .tv_nsec = (long)GAME_LIFECYCLE_POLL_INTERVAL_US * 1000L,
+        .tv_sec = (time_t)(wait_us / 1000000ull),
+        .tv_nsec = (long)((wait_us % 1000000ull) * 1000ull),
     };
     int nev = kevent(kq, NULL, 0, &event, 1, &timeout);
     if (nev < 0) {
@@ -900,29 +1141,27 @@ static bool terminate_game_for_sleep(int kq, pid_t pid, const char *title_id,
       return false;
     }
     if (nev > 0) {
-      if (event.filter == EVFILT_READ &&
-          event.ident == (uintptr_t)g_game_lifecycle_wake_pipe[0]) {
-        drain_game_lifecycle_wake_pipe();
-      } else if (event.filter == EVFILT_PROC &&
-                 (event.fflags & NOTE_EXIT) != 0) {
-        pid_t exited_pid = (pid_t)event.ident;
-        handle_game_exit(exited_pid);
-        if (exited_pid == pid) {
-          if (g_pending_game_exit.active && g_pending_game_exit.pid == pid)
-            finalize_pending_game_exit();
-          log_debug("  [SLEEP] %s game stopped: %s pid=%ld", reason, title_id,
-                    (long)pid);
-          return true;
-        }
+      pid_t exited_pid = 0;
+      (void)handle_sleep_kevent(kq, sandbox_watch_fd, &event, state,
+                                &exited_pid);
+      if (exited_pid == pid) {
+        log_debug("  [SLEEP] %s game stopped: %s pid=%ld", reason, title_id,
+                  (long)pid);
+        return true;
       }
+      if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+        return false;
+    } else if (deadline_us == 0) {
+      ++fallback_polls;
     }
 
     now_us = monotonic_time_us();
-    if (deadline_us != 0 && now_us != 0 && now_us >= deadline_us) {
+    bool timed_out =
+        (deadline_us != 0 && now_us != 0 && now_us >= deadline_us) ||
+        (deadline_us == 0 && fallback_polls >= max_fallback_polls);
+    if (timed_out) {
       if (!is_process_alive(pid)) {
-        handle_game_exit(pid);
-        if (g_pending_game_exit.active && g_pending_game_exit.pid == pid)
-          finalize_pending_game_exit();
+        handle_game_exit_for_sleep(pid, state);
         log_debug("  [SLEEP] %s game exited without NOTE_EXIT: %s pid=%ld",
                   reason, title_id, (long)pid);
         return true;
@@ -935,17 +1174,34 @@ static bool terminate_game_for_sleep(int kq, pid_t pid, const char *title_id,
   return false;
 }
 
-static bool wait_for_shellcore_exit_cleanup_for_sleep(int kq,
-                                                       bool require_no_owner) {
+static uint64_t next_sleep_cleanup_wake_us(uint64_t now_us,
+                                           bool sandbox_watch_active) {
+  uint64_t next_wake_us = sm_fakelib_game_next_cleanup_us();
+  next_wake_us =
+      min_nonzero_u64(next_wake_us, sm_pkg_backport_next_cleanup_us());
+  return min_nonzero_u64(
+      next_wake_us,
+      sm_shellcore_service_next_exit_cleanup_us(now_us, sandbox_watch_active));
+}
+
+static bool wait_for_shellcore_exit_cleanup_for_sleep(
+    int kq, int *sandbox_watch_fd, bool check_usb_owners,
+    sleep_lifecycle_state_t *state) {
   uint64_t now_us = monotonic_time_us();
   uint64_t deadline_us =
-      now_us == 0 ? 0 : now_us + GAME_SLEEP_EXIT_TIMEOUT_US;
-  while (!atomic_load_explicit(&g_game_lifecycle_stop_requested,
-                               memory_order_relaxed) &&
-         !should_stop_requested()) {
+      now_us == 0 ? 0 : now_us + GAME_SLEEP_SANDBOX_WAIT_TIMEOUT_US;
+  unsigned int fallback_polls = 0;
+  const unsigned int max_fallback_polls =
+      GAME_SLEEP_SANDBOX_WAIT_TIMEOUT_US / GAME_LIFECYCLE_POLL_INTERVAL_US;
+  while (runtime_sleep_mode_active() && !game_lifecycle_stop_requested()) {
+    if (g_pending_game_exit.active)
+      finalize_pending_game_exit();
+    sm_fakelib_game_poll_cleanup();
+    sm_pkg_backport_poll_cleanup();
+
     int release_status = sm_shellcore_service_release_exited_titles();
-    if (release_status == 0 &&
-        (!require_no_owner || !sm_shellcore_service_has_prepared_mount())) {
+    if (release_status == 0 && !g_pending_game_exit.active &&
+        (!check_usb_owners || !sm_shellcore_service_usb_suspend_blocked())) {
       return true;
     }
     if (release_status != 0 && release_status != EAGAIN) {
@@ -954,10 +1210,29 @@ static bool wait_for_shellcore_exit_cleanup_for_sleep(int kq,
       return false;
     }
 
+    now_us = monotonic_time_us();
+    bool timed_out =
+        (deadline_us != 0 && now_us != 0 && now_us >= deadline_us) ||
+        (deadline_us == 0 && fallback_polls >= max_fallback_polls);
+    if (timed_out) {
+      log_debug("  [SLEEP] timed out waiting for sandbox cleanup");
+      return false;
+    }
+
+    bool sandbox_watch_active = sandbox_watch_fd && *sandbox_watch_fd >= 0;
+    uint64_t next_wake_us =
+        next_sleep_cleanup_wake_us(now_us, sandbox_watch_active);
+    if (deadline_us != 0)
+      next_wake_us = min_nonzero_u64(next_wake_us, deadline_us);
+
+    uint64_t wait_us = GAME_LIFECYCLE_POLL_INTERVAL_US;
+    if (now_us != 0 && next_wake_us != 0)
+      wait_us = next_wake_us > now_us ? next_wake_us - now_us : 0;
+
     struct kevent event;
     struct timespec timeout = {
-        .tv_sec = 0,
-        .tv_nsec = (long)GAME_LIFECYCLE_POLL_INTERVAL_US * 1000L,
+        .tv_sec = (time_t)(wait_us / 1000000ull),
+        .tv_nsec = (long)((wait_us % 1000000ull) * 1000ull),
     };
     int nev = kevent(kq, NULL, 0, &event, 1, &timeout);
     if (nev < 0) {
@@ -967,22 +1242,190 @@ static bool wait_for_shellcore_exit_cleanup_for_sleep(int kq,
       return false;
     }
     if (nev > 0) {
-      if (event.filter == EVFILT_READ &&
-          event.ident == (uintptr_t)g_game_lifecycle_wake_pipe[0]) {
-        drain_game_lifecycle_wake_pipe();
-      } else if (event.filter == EVFILT_PROC &&
-                 (event.fflags & NOTE_EXIT) != 0) {
-        handle_game_exit((pid_t)event.ident);
-      }
-    }
-
-    now_us = monotonic_time_us();
-    if (deadline_us != 0 && now_us != 0 && now_us >= deadline_us) {
-      log_debug("  [SLEEP] timed out waiting for sandbox cleanup");
-      return false;
+      (void)handle_sleep_kevent(kq, sandbox_watch_fd, &event, state, NULL);
+      if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+        return false;
+    } else if (deadline_us == 0) {
+      ++fallback_polls;
     }
   }
   return false;
+}
+
+static const struct timespec *compute_sleep_wait_timeout(
+    struct timespec *timeout_out, bool sandbox_watch_active,
+    const sleep_lifecycle_state_t *state) {
+  uint64_t now_us = monotonic_time_us();
+  uint64_t next_wake_us =
+      next_sleep_cleanup_wake_us(now_us, sandbox_watch_active);
+  if (state) {
+    if (!state->usb_alias.done && !state->usb_alias.exhausted)
+      next_wake_us = min_nonzero_u64(next_wake_us, state->usb_alias.next_us);
+    if (!state->usb_sources.done && !state->usb_sources.exhausted)
+      next_wake_us = min_nonzero_u64(next_wake_us, state->usb_sources.next_us);
+  }
+  if (next_wake_us == 0)
+    return NULL;
+
+  uint64_t wait_us = GAME_LIFECYCLE_POLL_INTERVAL_US;
+  if (now_us != 0 && next_wake_us > now_us)
+    wait_us = next_wake_us - now_us;
+  else if (now_us != 0)
+    wait_us = 0;
+
+  timeout_out->tv_sec = (time_t)(wait_us / 1000000ull);
+  timeout_out->tv_nsec = (long)((wait_us % 1000000ull) * 1000ull);
+  return timeout_out;
+}
+
+static void update_sleep_retry(sleep_retry_state_t *retry, bool ok,
+                               bool retryable, const char *what) {
+  if (ok) {
+    retry->done = true;
+    retry->next_us = 0;
+    retry->deadline_us = 0;
+    return;
+  }
+  if (!retryable) {
+    retry->exhausted = true;
+    retry->next_us = 0;
+    return;
+  }
+  uint64_t now_us = monotonic_time_us();
+  if (retry->deadline_us == 0 && now_us != 0) {
+    retry->deadline_us = now_us + GAME_SANDBOX_CLEANUP_TIMEOUT_US;
+    log_debug("[SLEEP] %s incomplete; bounded retry armed", what);
+  }
+  if (now_us == 0 || now_us >= retry->deadline_us) {
+    retry->exhausted = true;
+    retry->next_us = 0;
+    log_debug("[SLEEP] %s retry window ended; skipping remaining cleanup",
+              what);
+    return;
+  }
+  uint64_t next_us = now_us + GAME_LIFECYCLE_POLL_INTERVAL_US;
+  retry->next_us = next_us < retry->deadline_us ? next_us : retry->deadline_us;
+}
+
+static bool try_sleep_usb_cleanup(sleep_lifecycle_state_t *state,
+                                  bool shellcore_clear) {
+  if (state->usb_sources.done || state->usb_sources.exhausted)
+    return true;
+  if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+    return false;
+
+  // Stage 1: Detach USB aliases from a retained live internal/M.2 sandbox.
+  // This touches only the live game's /mnt/usb* aliases and must not be
+  // blocked by a foreign app's PKG cleanup or failed ShellCore release.
+  if (!state->usb_alias.done && !state->usb_alias.exhausted) {
+    if (!sm_scanner_usb_watches_suspended() || g_pending_game_exit.active ||
+        active_game_is_usb_backed() || sm_fakelib_game_has_pending_cleanup()) {
+      state->usb_alias.next_us = 0;
+    } else {
+      uint64_t now_us = monotonic_time_us();
+      if (state->usb_alias.next_us == 0 || now_us == 0 ||
+          now_us >= state->usb_alias.next_us) {
+        errno = 0;
+        bool fakelib_ok = sm_fakelib_game_set_usb_suspended(true);
+        int fakelib_errno = fakelib_ok ? 0 : (errno != 0 ? errno : EIO);
+        if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+          return false;
+        if (!fakelib_ok && fakelib_errno != EBUSY) {
+          log_debug("[SLEEP] USB sandbox suspend failed (%s); USB source "
+                    "cleanup skipped",
+                    strerror(fakelib_errno));
+        }
+        update_sleep_retry(&state->usb_alias, fakelib_ok,
+                           fakelib_errno == EBUSY, "USB alias suspend");
+      }
+    }
+  }
+
+  // Stage 2: Unmount underlying USB mount stacks and backing images only after
+  // USB aliases and all exited-title dependencies are completely released.
+  if (!state->usb_alias.done || !sm_scanner_usb_watches_suspended() ||
+      g_pending_game_exit.active || active_game_is_usb_backed() ||
+      sm_fakelib_game_has_pending_cleanup() ||
+      sm_pkg_backport_has_pending_cleanup() || !shellcore_clear ||
+      sm_shellcore_service_usb_suspend_blocked()) {
+    state->usb_sources.next_us = 0;
+    return true;
+  }
+
+  uint64_t now_us = monotonic_time_us();
+  if (state->usb_sources.next_us != 0 && now_us != 0 &&
+      now_us < state->usb_sources.next_us) {
+    return true;
+  }
+
+  bool usb_ok = false;
+  runtime_mount_state_lock();
+  bool can_unmount = runtime_sleep_mode_active() &&
+                     !game_lifecycle_stop_requested() &&
+                     sm_scanner_usb_watches_suspended();
+  if (can_unmount)
+    usb_ok = unmount_usb_sources_for_suspend();
+  runtime_mount_state_unlock();
+  if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+    return false;
+  if (!can_unmount) {
+    state->usb_sources.next_us = 0;
+    return true;
+  }
+  update_sleep_retry(&state->usb_sources, usb_ok, !usb_ok, "USB cleanup");
+  return true;
+}
+
+static bool process_sleep_cleanup_work(sleep_lifecycle_state_t *state) {
+  if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+    return false;
+  if (g_pending_game_exit.active)
+    finalize_pending_game_exit();
+  sm_fakelib_game_poll_cleanup();
+  sm_pkg_backport_poll_cleanup();
+  int release_status = sm_shellcore_service_release_exited_titles();
+  if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+    return false;
+  if (state->entry_done)
+    return try_sleep_usb_cleanup(state, release_status == 0);
+  return true;
+}
+
+static void restore_suspended_game_on_resume(int kq, pid_t suspended_pid,
+                                             const char *suspended_title_id,
+                                             uint32_t suspended_app_id) {
+  if (suspended_pid <= 0 || atomic_load(&g_active_game_pid) != suspended_pid ||
+      !same_application_identity(g_active_game_title_id, g_active_game_app_id,
+                                 suspended_title_id, suspended_app_id) ||
+      runtime_sleep_mode_active() || game_lifecycle_stop_requested()) {
+    return;
+  }
+  // Resolve the old owner before a deferred exec can replace it. A reused
+  // PID is dispatched once here instead of being replayed a second time.
+  remove_deferred_sleep_exec(suspended_pid);
+  if (!is_process_alive(suspended_pid)) {
+    handle_game_exit(suspended_pid);
+    if (g_pending_game_exit.active && g_pending_game_exit.pid == suspended_pid)
+      finalize_pending_game_exit();
+    return;
+  }
+
+  char resolved_title_id[MAX_TITLE_ID] = {0};
+  uint32_t resolved_app_id = 0;
+  if (resolve_game_title_id(suspended_pid, resolved_title_id,
+                            &resolved_app_id) &&
+      !same_application_identity(resolved_title_id, resolved_app_id,
+                                 suspended_title_id, suspended_app_id)) {
+    handle_game_exit(suspended_pid);
+    if (g_pending_game_exit.active && g_pending_game_exit.pid == suspended_pid)
+      finalize_pending_game_exit();
+    if (!is_supported_game_title_id(resolved_title_id))
+      return;
+  }
+
+  // When AppInfo is temporarily unavailable on resume, preserve the live
+  // session conservatively and let handle_game_exec() retry lookup safely.
+  handle_game_exec(kq, suspended_pid);
 }
 
 static void *game_lifecycle_watcher_main(void *arg) {
@@ -1027,87 +1470,130 @@ static void *game_lifecycle_watcher_main(void *arg) {
   set_game_lifecycle_start_result(true);
   log_debug("  [GAME] lifecycle watcher started");
 
-  bool sleep_cleanup_done = false;
-  pid_t suspended_game_pid = 0;
-  while (!atomic_load_explicit(&g_game_lifecycle_stop_requested,
-                               memory_order_relaxed) &&
-         !should_stop_requested()) {
+  sleep_lifecycle_state_t sleep_state;
+  memset(&sleep_state, 0, sizeof(sleep_state));
+  while (!game_lifecycle_stop_requested()) {
     if (runtime_sleep_mode_active()) {
-      if (!sleep_cleanup_done && sm_scanner_usb_watches_suspended()) {
+      bool checked_alive = false;
+      if (!sleep_state.active) {
+        sleep_state.active = true;
+        pid_t active_pid = atomic_load(&g_active_game_pid);
+        if (active_pid > 0) {
+          checked_alive = true;
+          if (!is_process_alive(active_pid))
+            handle_game_exit_for_sleep(active_pid, &sleep_state);
+        }
+      }
+      if (!sleep_state.entry_done && sm_scanner_usb_watches_suspended()) {
         // A process handoff cannot safely span suspend cleanup: finalize the
-        // dead owner now. A replacement NOTE_EXEC is handled normally after
-        // resume and remounts any runtime that sleep cleanup released.
+        // dead owner now. A replacement NOTE_EXEC is deferred until resume and
+        // remounts any runtime that sleep cleanup released.
         if (g_pending_game_exit.active)
           finalize_pending_game_exit();
-        suspended_game_pid = atomic_load(&g_active_game_pid);
-        char suspended_game_title_id[MAX_TITLE_ID];
-        bool active_game = snapshot_active_game(suspended_game_pid,
-                                                suspended_game_title_id);
+        sleep_state.suspended_game_pid = atomic_load(&g_active_game_pid);
+        sleep_state.suspended_game_title_id[0] = '\0';
+        sleep_state.suspended_game_app_id = 0;
+        bool active_game = snapshot_active_game_with_app(
+            sleep_state.suspended_game_pid, sleep_state.suspended_game_title_id,
+            &sleep_state.suspended_game_app_id);
+        if (active_game && !checked_alive &&
+            !is_process_alive(sleep_state.suspended_game_pid)) {
+          handle_game_exit_for_sleep(sleep_state.suspended_game_pid,
+                                     &sleep_state);
+          active_game = false;
+        }
         char source_path[MAX_PATH];
         bool has_mount_link =
-            active_game && read_mount_link(suspended_game_title_id, source_path,
-                                           sizeof(source_path));
+            active_game &&
+            read_mount_link(sleep_state.suspended_game_title_id, source_path,
+                            sizeof(source_path));
         bool usb_game =
-            active_game && title_is_usb_backed(
-                               suspended_game_title_id, source_path,
-                               has_mount_link);
+            active_game &&
+            title_is_usb_backed(sleep_state.suspended_game_title_id,
+                                source_path, has_mount_link);
         clear_all_pending_game_launches();
         sm_mdbg_game_shutdown();
+        sleep_state.entry_done = true;
+
         bool sleep_cleanup_complete = true;
         if (usb_game) {
           sleep_cleanup_complete = terminate_game_for_sleep(
-              kq, suspended_game_pid, suspended_game_title_id, "USB-backed");
+              kq, &sandbox_watch_fd, sleep_state.suspended_game_pid,
+              sleep_state.suspended_game_title_id, "USB-backed", &sleep_state);
           if (sleep_cleanup_complete)
-            suspended_game_pid = 0;
+            clear_suspended_game_snapshot(&sleep_state);
+          if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+            continue;
         }
         if (sleep_cleanup_complete) {
           sleep_cleanup_complete = wait_for_shellcore_exit_cleanup_for_sleep(
-              kq, usb_game);
+              kq, &sandbox_watch_fd, usb_game, &sleep_state);
+          if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+            continue;
         }
-        // The wait can process another game exit. Check the retained session
-        // afterwards and release only USB aliases before USB source cleanup.
-        if (!sm_fakelib_game_set_usb_suspended(true))
-          sleep_cleanup_complete = false;
-        if (sleep_cleanup_complete) {
-          runtime_mount_state_lock();
-          unmount_usb_sources_for_suspend();
-          runtime_mount_state_unlock();
-        } else {
-          log_debug("[SLEEP] sleep cleanup incomplete; USB source cleanup "
-                    "skipped");
+        if (!sleep_cleanup_complete) {
+          log_debug("[SLEEP] initial sleep cleanup incomplete; USB source "
+                    "cleanup deferred");
         }
-        // Keep a live game that did not require termination published while it
-        // is suspended so scanner work cannot race its unchanged runtime.
-        sleep_cleanup_done = true;
       }
 
-      fd_set readfds;
-      FD_ZERO(&readfds);
-      FD_SET(g_game_lifecycle_wake_pipe[0], &readfds);
-      int rc = select(g_game_lifecycle_wake_pipe[0] + 1, &readfds, NULL, NULL,
-                      NULL);
-      if (rc < 0) {
+      if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+        continue;
+      if (!process_sleep_cleanup_work(&sleep_state))
+        continue;
+      if (!runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+        continue;
+
+      struct kevent event;
+      struct timespec timeout;
+      const struct timespec *timeout_ptr = compute_sleep_wait_timeout(
+          &timeout, sandbox_watch_fd >= 0, &sleep_state);
+      int nev = kevent(kq, NULL, 0, &event, 1, timeout_ptr);
+      if (nev < 0) {
         if (errno == EINTR)
           continue;
-        log_debug("  [GAME] sleep wait failed: %s", strerror(errno));
+        if (game_lifecycle_stop_requested())
+          break;
+        log_debug("  [GAME] sleep kevent wait failed: %s", strerror(errno));
         break;
       }
-      drain_game_lifecycle_wake_pipe();
+      if (nev > 0) {
+        (void)handle_sleep_kevent(kq, &sandbox_watch_fd, &event, &sleep_state,
+                                  NULL);
+      }
       continue;
     }
-    if (sleep_cleanup_done) {
-      if (!drain_game_lifecycle_events_nowait(kq))
+    if (sleep_state.active || g_deferred_sleep_exec_count > 0) {
+      pid_t suspended_pid = sleep_state.suspended_game_pid;
+      uint32_t suspended_app_id = sleep_state.suspended_game_app_id;
+      char suspended_title_id[MAX_TITLE_ID];
+      (void)strlcpy(suspended_title_id, sleep_state.suspended_game_title_id,
+                    sizeof(suspended_title_id));
+      bool was_sleeping = sleep_state.active;
+      memset(&sleep_state, 0, sizeof(sleep_state));
+
+      if (!drain_game_lifecycle_events_nowait(kq, &sandbox_watch_fd,
+                                              &sleep_state))
         break;
-      sleep_cleanup_done = false;
-      if (runtime_sleep_mode_active())
+      if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
         continue;
-      if (suspended_game_pid > 0 &&
-          atomic_load(&g_active_game_pid) == suspended_game_pid &&
-          is_process_alive(suspended_game_pid)) {
-        handle_game_exec(kq, suspended_game_pid);
+      if (was_sleeping) {
+        restore_suspended_game_on_resume(kq, suspended_pid, suspended_title_id,
+                                         suspended_app_id);
+        if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+          continue;
       }
-      (void)sm_fakelib_game_set_usb_suspended(false);
-      suspended_game_pid = 0;
+      replay_deferred_sleep_execs(kq);
+      if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+        continue;
+      if (was_sleeping) {
+        if (sandbox_watch_fd < 0)
+          sandbox_watch_fd = register_game_sandbox_watch(kq);
+        (void)sm_fakelib_game_set_usb_suspended(false);
+        (void)sm_shellcore_service_release_exited_titles();
+      }
+      if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
+        continue;
     }
 
     struct kevent event;
@@ -1118,28 +1604,15 @@ static void *game_lifecycle_watcher_main(void *arg) {
     if (nev < 0) {
       if (errno == EINTR)
         continue;
-      if (atomic_load_explicit(&g_game_lifecycle_stop_requested,
-                               memory_order_relaxed))
+      if (game_lifecycle_stop_requested())
         break;
       log_debug("  [GAME] kevent wait failed: %s", strerror(errno));
       break;
     }
-    if (nev > 0) {
-      if (event.filter == EVFILT_READ &&
-          event.ident == (uintptr_t)g_game_lifecycle_wake_pipe[0]) {
-        drain_game_lifecycle_wake_pipe();
-      } else if (event.filter == EVFILT_PROC &&
-                 (event.fflags & NOTE_TRACKERR) != 0) {
-        log_debug("  [GAME] NOTE_TRACKERR for pid=%ld", (long)event.ident);
-      } else if (event.filter == EVFILT_PROC) {
-        if ((event.fflags & NOTE_EXEC) != 0)
-          handle_game_exec(kq, (pid_t)event.ident);
-        if ((event.fflags & NOTE_EXIT) != 0)
-          handle_game_exit((pid_t)event.ident);
-      }
-    }
+    if (nev > 0)
+      dispatch_awake_kevent(kq, &sandbox_watch_fd, &event, &sleep_state);
 
-    if (runtime_sleep_mode_active())
+    if (runtime_sleep_mode_active() || game_lifecycle_stop_requested())
       continue;
     poll_game_modules(kq);
     sm_fakelib_game_poll_cleanup();
@@ -1148,6 +1621,7 @@ static void *game_lifecycle_watcher_main(void *arg) {
   }
 
   clear_all_pending_game_launches();
+  clear_deferred_sleep_execs();
   sm_fakelib_game_shutdown();
   sm_pkg_backport_shutdown();
   sm_mdbg_game_shutdown();

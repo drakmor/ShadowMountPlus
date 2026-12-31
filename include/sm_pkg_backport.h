@@ -23,6 +23,8 @@ void sm_pkg_backport_on_exit(pid_t pid);
 // Bounded EBUSY cleanup on the shared lifecycle watcher. Zero means disabled.
 uint64_t sm_pkg_backport_next_cleanup_us(void);
 void sm_pkg_backport_poll_cleanup(void);
+// Return true when an exited/aborted PKG backport session still holds redirects.
+bool sm_pkg_backport_has_pending_cleanup(void);
 // Best-effort cleanup of every redirect owned by this payload.
 void sm_pkg_backport_shutdown(void);
 

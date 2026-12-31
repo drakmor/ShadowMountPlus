@@ -44,8 +44,16 @@ typedef struct {
   pid_t pid;
   bool game_exited;
   bool sandbox_ready_handled;
+  bool release_attempted;
+  bool release_retry_exhausted;
   uint64_t exit_time_us;
+  unsigned int release_retry_attempts;
+  unsigned int release_blocked_attempts;
+  uint64_t release_retry_next_us;
+  uint64_t release_retry_deadline_us;
 } shellcore_mount_owner_t;
+
+enum { SHELLCORE_OWNER_COUNT = 3 };
 
 typedef struct {
   pthread_t thread;
@@ -69,6 +77,10 @@ typedef struct {
   bool scan_interrupted;
   uint64_t scan_resume_us;
   char releasing_title_id[MAX_TITLE_ID];
+  char unresolved_releases[SHELLCORE_OWNER_COUNT][MAX_TITLE_ID];
+  int unresolved_release_errnos[SHELLCORE_OWNER_COUNT];
+  bool unresolved_release_overflow;
+  bool unresolved_release_waiting;
 } shellcore_service_state_t;
 
 static shellcore_service_state_t g_service = {
@@ -78,12 +90,75 @@ static shellcore_service_state_t g_service = {
     .client_fd = -1,
 };
 
+static shellcore_mount_owner_t *const g_mount_owners[SHELLCORE_OWNER_COUNT] = {
+    &g_service.prepared, &g_service.outgoing, &g_service.companion};
+
 #define SHELLCORE_RELEASE_MAX_ATTEMPTS 5u
 #define SHELLCORE_RELEASE_RETRY_DELAY_US 150000u
 
 static bool launch_preparation_pending_locked(void) {
   return g_service.prepare_in_progress || g_service.launch_pending ||
          g_service.pending_launch_title_id[0] != '\0';
+}
+
+static bool owner_release_blocked_locked(const shellcore_mount_owner_t *owner) {
+  if (!owner || owner->title_id[0] == '\0')
+    return false;
+  return g_service.releasing_title_id[0] != '\0' ||
+         (owner == &g_service.prepared &&
+          (g_service.prepare_in_progress || g_service.launch_pending)) ||
+         strcmp(g_service.pending_launch_title_id, owner->title_id) == 0;
+}
+
+// Snapshot the affected slots before clearing a launch or release flag. Only
+// newly unblocked exited owners should restart a bounded retry window.
+static unsigned blocked_exit_owners_locked(void) {
+  unsigned blocked = 0;
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    const shellcore_mount_owner_t *owner = g_mount_owners[i];
+    if (owner->game_exited && owner_release_blocked_locked(owner))
+      blocked |= 1u << i;
+  }
+  return blocked;
+}
+
+static bool resume_unblocked_exit_locked(shellcore_mount_owner_t *owner) {
+  if (g_service.stop_requested || !owner->game_exited ||
+      owner_release_blocked_locked(owner))
+    return false;
+  if (owner->release_retry_exhausted) {
+    owner->release_retry_exhausted = false;
+    owner->release_blocked_attempts = 0;
+    owner->release_retry_deadline_us = 0;
+  } else if (!owner->release_retry_next_us || owner->release_retry_attempts) {
+    return false;
+  }
+  owner->release_retry_next_us = 0;
+  return true;
+}
+
+// Deferred releases have already dropped their owners, so the owner
+// timers cannot wake them. Consume this request once the last blocker ends.
+static bool take_deferred_release_wake_locked(void) {
+  if (!g_service.unresolved_release_waiting || g_service.stop_requested ||
+      runtime_sleep_mode_active() || g_service.releasing_title_id[0] ||
+      launch_preparation_pending_locked() || g_service.external_mutation_in_progress)
+    return false;
+  g_service.unresolved_release_waiting = false;
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    if (g_service.unresolved_releases[i][0])
+      return true;
+  }
+  return g_service.unresolved_release_overflow;
+}
+
+static bool resume_unblocked_exited_owners_locked(unsigned was_blocked) {
+  bool wake_lifecycle = take_deferred_release_wake_locked();
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    if (was_blocked & (1u << i))
+      wake_lifecycle |= resume_unblocked_exit_locked(g_mount_owners[i]);
+  }
+  return wake_lifecycle;
 }
 
 static bool mount_owner_matches(const shellcore_mount_owner_t *owner,
@@ -111,23 +186,61 @@ static void set_mount_owner(shellcore_mount_owner_t *owner,
   (void)strlcpy(owner->title_id, title_id, sizeof(owner->title_id));
 }
 
+static void reset_exit_retry_locked(shellcore_mount_owner_t *owner) {
+  owner->release_attempted = false;
+  owner->release_retry_exhausted = false;
+  owner->release_retry_attempts = 0;
+  owner->release_blocked_attempts = 0;
+  owner->release_retry_next_us = 0;
+  owner->release_retry_deadline_us = 0;
+}
+
+static void clear_unresolved_release_locked(const char *title_id) {
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    if (!strcmp(g_service.unresolved_releases[i], title_id)) {
+      g_service.unresolved_releases[i][0] = '\0';
+      g_service.unresolved_release_errnos[i] = 0;
+    }
+  }
+}
+
+static void remember_unresolved_release_locked(const char *title_id, int error) {
+  size_t slot = SHELLCORE_OWNER_COUNT;
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    if (!strcmp(g_service.unresolved_releases[i], title_id)) {
+      slot = i;
+      break;
+    }
+    if (slot == SHELLCORE_OWNER_COUNT && !g_service.unresolved_releases[i][0])
+      slot = i;
+  }
+  if (slot == SHELLCORE_OWNER_COUNT) {
+    g_service.unresolved_release_overflow = true;
+    return;
+  }
+  strlcpy(g_service.unresolved_releases[slot], title_id, MAX_TITLE_ID);
+  g_service.unresolved_release_errnos[slot] = error;
+}
+
 static int claim_prepared_title(const char *title_id, bool launch_request,
                                 bool *claimed_out) {
   bool changed = false;
   bool switched = false;
+  bool wake_lifecycle = false;
   char outgoing_title_id[MAX_TITLE_ID] = {0};
   if (claimed_out)
     *claimed_out = false;
   pthread_mutex_lock(&g_service.mutex);
   bool was_busy = launch_preparation_pending_locked();
-  if (g_service.prepare_in_progress ||
+  shellcore_mount_owner_t *existing = find_mount_owner_locked(title_id);
+  if ((existing && existing->game_exited) || g_service.prepare_in_progress ||
       g_service.external_mutation_in_progress ||
       strcmp(g_service.releasing_title_id, title_id) == 0) {
     pthread_mutex_unlock(&g_service.mutex);
     return EBUSY;
   }
   if (mount_owner_matches(&g_service.companion, title_id)) {
-    if (!launch_request || g_service.companion.game_exited) {
+    if (!launch_request) {
       pthread_mutex_unlock(&g_service.mutex);
       return EBUSY;
     }
@@ -138,10 +251,6 @@ static int claim_prepared_title(const char *title_id, bool launch_request,
     }
   } else if (g_service.prepared.title_id[0] == '\0') {
     if (mount_owner_matches(&g_service.outgoing, title_id)) {
-      if (g_service.outgoing.game_exited) {
-        pthread_mutex_unlock(&g_service.mutex);
-        return EBUSY;
-      }
       // Resuming a still-running app need not emit another NOTE_EXEC.
       g_service.prepared = g_service.outgoing;
       clear_mount_owner(&g_service.outgoing);
@@ -164,7 +273,12 @@ static int claim_prepared_title(const char *title_id, bool launch_request,
       pthread_mutex_unlock(&g_service.mutex);
       return EBUSY;
     }
+    // A repeated launch blocks only the prepared slot. Moving its owner
+    // can remove that blocker without changing either launch flag.
+    bool was_blocked = owner_release_blocked_locked(&g_service.prepared);
     g_service.outgoing = g_service.prepared;
+    wake_lifecycle = was_blocked &&
+                     resume_unblocked_exit_locked(&g_service.outgoing);
     (void)strlcpy(outgoing_title_id, g_service.outgoing.title_id,
                   sizeof(outgoing_title_id));
     set_mount_owner(&g_service.prepared, title_id);
@@ -174,18 +288,19 @@ static int claim_prepared_title(const char *title_id, bool launch_request,
     switched = true;
     if (claimed_out)
       *claimed_out = true;
-  } else if (g_service.prepared.game_exited) {
-    pthread_mutex_unlock(&g_service.mutex);
-    return EBUSY;
   } else {
     g_service.prepare_in_progress = true;
     if (launch_request)
       g_service.launch_pending = true;
   }
   changed |= was_busy != launch_preparation_pending_locked();
+  clear_unresolved_release_locked(title_id);
+  wake_lifecycle |= take_deferred_release_wake_locked();
   pthread_mutex_unlock(&g_service.mutex);
   if (changed)
     sm_scanner_wake();
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
   if (switched) {
     log_debug("  [SHELLCORE] game switch prepared: outgoing=%s incoming=%s",
               outgoing_title_id, title_id);
@@ -205,7 +320,10 @@ static void clear_owned_title(const char *title_id) {
     clear_mount_owner(owner);
     changed = true;
   }
+  bool wake_lifecycle = take_deferred_release_wake_locked();
   pthread_mutex_unlock(&g_service.mutex);
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
   if (changed)
     sm_scanner_wake();
 }
@@ -223,7 +341,10 @@ static void rollback_prepared_title(const char *title_id) {
     g_service.launch_pending = false;
     changed = true;
   }
+  bool wake_lifecycle = take_deferred_release_wake_locked();
   pthread_mutex_unlock(&g_service.mutex);
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
   if (changed)
     sm_scanner_wake();
 }
@@ -232,15 +353,50 @@ static void finish_prepared_title(const char *title_id,
                                   bool cancel_launch) {
   pthread_mutex_lock(&g_service.mutex);
   bool was_busy = launch_preparation_pending_locked();
+  unsigned blocked = blocked_exit_owners_locked();
   if (mount_owner_matches(&g_service.prepared, title_id)) {
     g_service.prepare_in_progress = false;
     if (cancel_launch)
       g_service.launch_pending = false;
   }
+  bool wake_lifecycle = resume_unblocked_exited_owners_locked(blocked);
   bool changed = was_busy != launch_preparation_pending_locked();
   pthread_mutex_unlock(&g_service.mutex);
   if (changed)
     sm_scanner_wake();
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
+}
+
+// Contention with a launch does not consume a filesystem attempt. Pause
+// exhausted owners until the conflicting operation clears its own flag.
+static int schedule_exit_retry_locked(const shellcore_mount_owner_t *expected,
+                                      bool blocked) {
+  uint64_t now = monotonic_time_us();
+  shellcore_mount_owner_t *owner = find_mount_owner_locked(expected->title_id);
+  if (!owner || !owner->game_exited || owner->pid != expected->pid ||
+      owner->app_id != expected->app_id ||
+      owner->exit_time_us != expected->exit_time_us) {
+    return ESTALE;
+  }
+  if (!owner->release_retry_deadline_us && now)
+    owner->release_retry_deadline_us = now + GAME_SANDBOX_CLEANUP_TIMEOUT_US;
+  if (blocked)
+    ++owner->release_blocked_attempts;
+  uint64_t deadline = owner->release_retry_deadline_us;
+  bool expired = g_service.stop_requested || (now && deadline && now >= deadline) ||
+      (!now && blocked && owner->release_blocked_attempts >=
+          GAME_SANDBOX_CLEANUP_TIMEOUT_US / GAME_LIFECYCLE_POLL_INTERVAL_US);
+  if (expired) {
+    owner->release_retry_exhausted = blocked;
+    owner->release_retry_next_us = 0;
+  } else {
+    if (!blocked)
+      ++owner->release_retry_attempts;
+    uint64_t due = now ? now + GAME_LIFECYCLE_POLL_INTERVAL_US : 1u;
+    owner->release_retry_next_us = deadline && deadline < due ? deadline : due;
+  }
+  return expired ? EBUSY : EAGAIN;
 }
 
 static int begin_runtime_release(const char *title_id, bool public_request,
@@ -275,19 +431,32 @@ static int begin_runtime_release(const char *title_id, bool public_request,
                   !owner->game_exited) ||
                  (public_request && prepared &&
                   (g_service.launch_pending || g_service.prepared.app_id != 0));
+  int status = 0;
   if (!blocked) {
+    // The top layer can be gone before unmount reports EBUSY on the base.
+    // A retry-pending stack is no longer safe to reuse as a complete one.
+    if (owner)
+      owner->release_attempted = true;
     (void)strlcpy(g_service.releasing_title_id, title_id,
                   sizeof(g_service.releasing_title_id));
+  } else {
+    // Record exhaustion before another thread can clear this blocker. Its
+    // unlock path must see the retry state in order to wake the watcher.
+    status = expected ? schedule_exit_retry_locked(expected, true) : EBUSY;
   }
   pthread_mutex_unlock(&g_service.mutex);
-  return blocked ? EBUSY : 0;
+  return status;
 }
 
 static void end_runtime_release(const char *title_id) {
   pthread_mutex_lock(&g_service.mutex);
+  unsigned blocked = blocked_exit_owners_locked();
   if (strcmp(g_service.releasing_title_id, title_id) == 0)
     g_service.releasing_title_id[0] = '\0';
+  bool wake_lifecycle = resume_unblocked_exited_owners_locked(blocked);
   pthread_mutex_unlock(&g_service.mutex);
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
 }
 
 static bool shellcore_service_stopping(void) {
@@ -589,6 +758,7 @@ static void interrupt_scan_locked(void) {
 static int handle_launch_request(const char *title_id) {
   pthread_mutex_lock(&g_service.mutex);
   bool was_busy = launch_preparation_pending_locked();
+  unsigned blocked = blocked_exit_owners_locked();
   g_service.pending_launch_title_id[0] = '\0';
   g_service.pending_sandbox_ready_handled = false;
   if (is_supported_game_title_id(title_id)) {
@@ -598,10 +768,13 @@ static int handle_launch_request(const char *title_id) {
       g_service.prepared.sandbox_ready_handled = false;
     interrupt_scan_locked();
   }
+  bool wake_lifecycle = resume_unblocked_exited_owners_locked(blocked);
   bool changed = was_busy != launch_preparation_pending_locked();
   pthread_mutex_unlock(&g_service.mutex);
   if (changed)
     sm_scanner_wake();
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
 
   if (is_supported_game_title_id(title_id) && !runtime_sleep_mode_active())
     cleanup_abandoned_launch(title_id);
@@ -613,15 +786,20 @@ static int handle_launch_request(const char *title_id) {
     if (status != ENOENT && status != EINVAL) {
       pthread_mutex_lock(&g_service.mutex);
       was_busy = launch_preparation_pending_locked();
-      if (!g_service.prepare_in_progress && !g_service.launch_pending &&
-          strcmp(g_service.pending_launch_title_id, title_id) == 0) {
+      blocked = blocked_exit_owners_locked();
+      if (strcmp(g_service.pending_launch_title_id, title_id) == 0 &&
+          (!mount_owner_matches(&g_service.prepared, title_id) ||
+           (!g_service.prepare_in_progress && !g_service.launch_pending))) {
         g_service.pending_launch_title_id[0] = '\0';
         g_service.pending_sandbox_ready_handled = false;
       }
+      wake_lifecycle = resume_unblocked_exited_owners_locked(blocked);
       changed = was_busy != launch_preparation_pending_locked();
       pthread_mutex_unlock(&g_service.mutex);
       if (changed)
         sm_scanner_wake();
+      if (wake_lifecycle)
+        wake_game_lifecycle_watcher();
     }
     // The launch hook also observes stock games and ShellCore system apps.
     // ENOENT/EINVAL mean "not managed here", not a runtime mount failure.
@@ -762,45 +940,59 @@ static bool release_title_runtime_expected(
     errno = begin_status;
     return false;
   }
-  log_debug("  [SHELLCORE] runtime release start: %s", title_id);
+
+  // Exit processing runs on the event thread. Give it one attempt per wake
+  // and keep servicing the pipe and process events while the mount is busy.
   bool released = false;
   int release_errno = 0;
   unsigned int attempts = public_request ? 1u : SHELLCORE_RELEASE_MAX_ATTEMPTS;
-  unsigned int attempt = 0;
+  unsigned int attempt = expected ? expected->release_retry_attempts : 0;
+  log_debug("  [SHELLCORE] runtime release start: %s", title_id);
   for (; attempt < attempts; ++attempt) {
-    bool diagnose_busy = attempt + 1u == attempts;
+    bool last = attempt + 1u == attempts;
+    if (expected && expected->release_retry_deadline_us &&
+        monotonic_time_us() >= expected->release_retry_deadline_us)
+      last = true;
+
     runtime_mount_state_lock();
-    released = diagnose_busy
-                   ? unmount_title_runtime_layers(title_id)
-                   : unmount_title_runtime_layers_quiet(title_id);
+    errno = 0;
+    released = last ? unmount_title_runtime_layers(title_id)
+                    : unmount_title_runtime_layers_quiet(title_id);
     if (released)
       released = release_backing_image(title_id);
-    release_errno = released ? 0 : errno;
+    release_errno = released ? 0 : (errno ? errno : EIO);
     runtime_mount_state_unlock();
 
-    if (released || release_errno != EBUSY || attempt + 1u == attempts ||
-        shellcore_service_stopping()) {
+    if (released || release_errno != EBUSY || last || shellcore_service_stopping())
       break;
-    }
-    if (attempt == 0) {
-      log_debug("  [SHELLCORE] runtime release busy; fast retry armed: %s "
-                "attempts=%u delay_ms=%u",
-                title_id, attempts - 1u,
-                SHELLCORE_RELEASE_RETRY_DELAY_US / 1000u);
+    if (expected) {
+      pthread_mutex_lock(&g_service.mutex);
+      int status = schedule_exit_retry_locked(expected, false);
+      pthread_mutex_unlock(&g_service.mutex);
+      if (status != EBUSY) {
+        end_runtime_release(title_id);
+        errno = status;
+        return false;
+      }
+      break;
     }
     (void)sceKernelUsleep(SHELLCORE_RELEASE_RETRY_DELAY_US);
   }
-  if (released && attempt > 0) {
-    log_debug("  [SHELLCORE] runtime release completed after retry: %s "
-              "attempt=%u",
+  if (released && attempt > 0)
+    log_debug("  [SHELLCORE] runtime release completed after retry: %s attempt=%u",
               title_id, attempt + 1u);
-  }
-  // Do not leave a failed release marked as prepared forever. The intact stack
-  // remains discoverable through mount.lnk and normal scanner cleanup retries
-  // it after any remaining transient reference disappears.
+
+  // Keep a failed sleep release visible after dropping the owner. A later
+  // scanner pass can recover it when awake, but cannot run during suspend.
+  pthread_mutex_lock(&g_service.mutex);
+  if (released)
+    clear_unresolved_release_locked(title_id);
+  else if (expected && runtime_sleep_mode_active())
+    remember_unresolved_release_locked(title_id, release_errno);
+  pthread_mutex_unlock(&g_service.mutex);
   clear_owned_title(title_id);
   end_runtime_release(title_id);
-  if (!released && release_errno != 0)
+  if (!released)
     errno = release_errno;
   return released;
 }
@@ -830,7 +1022,7 @@ bool sm_shellcore_service_bind_prepared_app(const char *title_id,
   pthread_mutex_lock(&g_service.mutex);
   shellcore_mount_owner_t *owner = find_mount_owner_locked(title_id);
   if (strcmp(g_service.releasing_title_id, title_id) == 0 ||
-      (!owner && managed)) {
+      (owner && owner->game_exited) || (!owner && managed)) {
     pthread_mutex_unlock(&g_service.mutex);
     return false;
   }
@@ -839,6 +1031,7 @@ bool sm_shellcore_service_bind_prepared_app(const char *title_id,
     owner->app_id = app_id;
     owner->pid = pid;
     owner->game_exited = false;
+    reset_exit_retry_locked(owner);
     owner->exit_time_us = 0;
     if (owner == &g_service.prepared) {
       g_service.prepare_in_progress = false;
@@ -851,6 +1044,7 @@ bool sm_shellcore_service_bind_prepared_app(const char *title_id,
       }
     }
   }
+  clear_unresolved_release_locked(title_id);
   if (strcmp(g_service.pending_launch_title_id, title_id) == 0) {
     g_service.pending_launch_title_id[0] = '\0';
     g_service.pending_sandbox_ready_handled = false;
@@ -859,10 +1053,83 @@ bool sm_shellcore_service_bind_prepared_app(const char *title_id,
   if (was_busy && !launch_preparation_pending_locked())
     g_service.scan_resume_us = monotonic_time_us() + 5000000u;
   bool changed = was_busy != launch_preparation_pending_locked();
+  bool wake_lifecycle = take_deferred_release_wake_locked();
   pthread_mutex_unlock(&g_service.mutex);
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
   if (changed)
     sm_scanner_wake();
   return true;
+}
+
+// Only an untouched stack can be inherited. After a release attempt the
+// normal launch retry must wait for cleanup and prepare all layers again.
+static bool can_reclaim_owner_locked(const shellcore_mount_owner_t *owner,
+                                     uint32_t app_id) {
+  return owner && owner->game_exited && !owner->release_attempted &&
+         !owner->release_retry_attempts &&
+         (owner != &g_service.outgoing || !g_service.prepared.title_id[0]) &&
+         (!app_id || !owner->app_id || owner->app_id == app_id) &&
+         !runtime_sleep_mode_active() && !g_service.stop_requested &&
+         !g_service.prepare_in_progress && !g_service.external_mutation_in_progress &&
+         strcmp(g_service.releasing_title_id, owner->title_id) != 0;
+}
+
+bool sm_shellcore_service_reclaim_exited_app(const char *title_id,
+                                             uint32_t *app_id_inout,
+                                             pid_t pid) {
+  if (!title_id || !title_id[0] || pid <= 0)
+    return false;
+
+  uint32_t app_id = app_id_inout ? *app_id_inout : 0;
+  pthread_mutex_lock(&g_service.mutex);
+  shellcore_mount_owner_t *owner = find_mount_owner_locked(title_id);
+  if (!can_reclaim_owner_locked(owner, app_id)) {
+    pthread_mutex_unlock(&g_service.mutex);
+    return false;
+  }
+  shellcore_mount_owner_t exited = *owner;
+  pthread_mutex_unlock(&g_service.mutex);
+
+  // Acquire locks in mount -> service order. The owner may have moved or
+  // changed while waiting for the mount lock, so revalidate its identity.
+  runtime_mount_state_lock();
+  bool mounted = !runtime_sleep_mode_active() && is_data_mounted(title_id);
+  pthread_mutex_lock(&g_service.mutex);
+  owner = find_mount_owner_locked(title_id);
+  bool reclaimed = mounted && can_reclaim_owner_locked(owner, app_id) &&
+                   owner->pid == exited.pid && owner->app_id == exited.app_id &&
+                   owner->exit_time_us == exited.exit_time_us;
+  if (reclaimed) {
+    if (owner == &g_service.outgoing) {
+      g_service.prepared = g_service.outgoing;
+      clear_mount_owner(&g_service.outgoing);
+      owner = &g_service.prepared;
+    }
+    uint32_t effective_app_id = app_id != 0 ? app_id : owner->app_id;
+    owner->app_id = effective_app_id;
+    owner->pid = pid;
+    owner->game_exited = false;
+    reset_exit_retry_locked(owner);
+    owner->exit_time_us = 0;
+    if (owner == &g_service.prepared)
+      g_service.launch_pending = false;
+    if (strcmp(g_service.pending_launch_title_id, title_id) == 0) {
+      g_service.pending_launch_title_id[0] = '\0';
+      g_service.pending_sandbox_ready_handled = false;
+    }
+    clear_unresolved_release_locked(title_id);
+    if (app_id_inout)
+      *app_id_inout = effective_app_id;
+  }
+  bool wake_lifecycle = take_deferred_release_wake_locked();
+  pthread_mutex_unlock(&g_service.mutex);
+  runtime_mount_state_unlock();
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
+  if (reclaimed)
+    sm_scanner_wake();
+  return reclaimed;
 }
 
 bool sm_shellcore_service_note_game_exit(pid_t pid, uint64_t exit_time_us,
@@ -875,14 +1142,15 @@ bool sm_shellcore_service_note_game_exit(pid_t pid, uint64_t exit_time_us,
   bool changed = false;
   pthread_mutex_lock(&g_service.mutex);
   shellcore_mount_owner_t *owner = NULL;
-  if (g_service.outgoing.pid == pid)
+  if (g_service.outgoing.pid == pid && !g_service.outgoing.game_exited)
     owner = &g_service.outgoing;
-  else if (g_service.prepared.pid == pid)
+  else if (g_service.prepared.pid == pid && !g_service.prepared.game_exited)
     owner = &g_service.prepared;
-  else if (g_service.companion.pid == pid)
+  else if (g_service.companion.pid == pid && !g_service.companion.game_exited)
     owner = &g_service.companion;
-  if (owner && !owner->game_exited) {
+  if (owner) {
     owner->game_exited = true;
+    reset_exit_retry_locked(owner);
     owner->exit_time_us = exit_time_us != 0 ? exit_time_us : monotonic_time_us();
     if (title_id_out)
       (void)strlcpy(title_id_out, owner->title_id, MAX_TITLE_ID);
@@ -929,19 +1197,43 @@ bool sm_shellcore_service_title_sandbox_exists(const char *title_id) {
   return found;
 }
 
-uint64_t sm_shellcore_service_next_exit_cleanup_us(uint64_t now_us) {
+uint64_t sm_shellcore_service_next_exit_cleanup_us(uint64_t now_us,
+                                                   bool sandbox_watch_active) {
   uint64_t next_us = 0;
   pthread_mutex_lock(&g_service.mutex);
-  const shellcore_mount_owner_t *owners[] = {&g_service.prepared,
-                                            &g_service.outgoing, &g_service.companion};
-  for (size_t i = 0; i < sizeof(owners) / sizeof(owners[0]); ++i) {
-    const shellcore_mount_owner_t *owner = owners[i];
-    if (!owner->title_id[0] || !owner->game_exited)
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    const shellcore_mount_owner_t *owner = g_mount_owners[i];
+    if (!owner->title_id[0] || !owner->game_exited ||
+        owner->release_retry_exhausted) {
       continue;
-    uint64_t due_us = now_us + GAME_PROCESS_HANDOFF_FALLBACK_POLL_US;
-    uint64_t deadline_us = owner->exit_time_us + GAME_EXIT_SANDBOX_LINGER_US;
-    if (owner->exit_time_us != 0 && now_us < deadline_us && deadline_us < due_us)
-      due_us = deadline_us;
+    }
+    bool blocked = owner_release_blocked_locked(owner);
+    uint64_t due_us;
+    if (owner->release_retry_next_us != 0) {
+      due_us = owner->release_retry_next_us;
+      if (blocked && now_us != 0 && due_us <= now_us) {
+        due_us = now_us + GAME_LIFECYCLE_POLL_INTERVAL_US;
+        if (owner->release_retry_deadline_us != 0 &&
+            now_us < owner->release_retry_deadline_us &&
+            due_us > owner->release_retry_deadline_us) {
+          due_us = owner->release_retry_deadline_us;
+        }
+      }
+    } else if (now_us == 0) {
+      due_us = 1;
+    } else {
+      uint64_t poll_interval_us = sandbox_watch_active
+                                      ? GAME_PROCESS_HANDOFF_FALLBACK_POLL_US
+                                      : GAME_LIFECYCLE_POLL_INTERVAL_US;
+      due_us = now_us + poll_interval_us;
+      if (owner->exit_time_us != 0) {
+        uint64_t deadline_us = owner->exit_time_us + GAME_EXIT_SANDBOX_LINGER_US;
+        if (now_us >= deadline_us)
+          due_us = blocked ? now_us + GAME_LIFECYCLE_POLL_INTERVAL_US : now_us;
+        else if (deadline_us < due_us)
+          due_us = deadline_us;
+      }
+    }
     if (next_us == 0 || due_us < next_us)
       next_us = due_us;
   }
@@ -949,8 +1241,131 @@ uint64_t sm_shellcore_service_next_exit_cleanup_us(uint64_t now_us) {
   return next_us;
 }
 
+static int handle_unresolved_releases(void) {
+  char titles[SHELLCORE_OWNER_COUNT][MAX_TITLE_ID] = {0};
+  size_t count = 0;
+  bool overflow = false;
+
+  pthread_mutex_lock(&g_service.mutex);
+  if (runtime_sleep_mode_active() || g_service.stop_requested) {
+    int first_error = 0;
+    for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+      if (g_service.unresolved_releases[i][0] != '\0') {
+        first_error = g_service.unresolved_release_errnos[i] != 0
+                          ? g_service.unresolved_release_errnos[i]
+                          : EBUSY;
+        break;
+      }
+    }
+    if (first_error == 0 && g_service.unresolved_release_overflow)
+      first_error = EBUSY;
+    pthread_mutex_unlock(&g_service.mutex);
+    return first_error;
+  }
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    if (g_service.unresolved_releases[i][0] != '\0') {
+      (void)strlcpy(titles[count++], g_service.unresolved_releases[i],
+                    MAX_TITLE_ID);
+    }
+  }
+  overflow = g_service.unresolved_release_overflow;
+  pthread_mutex_unlock(&g_service.mutex);
+  if (count == 0 && !overflow)
+    return 0;
+
+  int first_error = overflow ? EBUSY : 0;
+  bool wake_scanner = overflow;
+  bool aborted = false;
+
+  for (size_t i = 0; i < count; ++i) {
+    const char *title_id = titles[i];
+    bool protected_title = sm_shellcore_title_is_protected(title_id);
+    bool should_release = false;
+
+    pthread_mutex_lock(&g_service.mutex);
+    if (runtime_sleep_mode_active() || g_service.stop_requested) {
+      aborted = true;
+      if (first_error == 0)
+        first_error = EBUSY;
+      pthread_mutex_unlock(&g_service.mutex);
+      break;
+    }
+    if (protected_title || find_mount_owner_locked(title_id) != NULL) {
+      clear_unresolved_release_locked(title_id);
+    } else if (g_service.releasing_title_id[0] != '\0' ||
+               launch_preparation_pending_locked() ||
+               g_service.external_mutation_in_progress) {
+      // Register before dropping the mutex so a concurrent completion
+      // cannot lose the wakeup, even when the scanner woke first.
+      g_service.unresolved_release_waiting = true;
+      if (first_error == 0)
+        first_error = EBUSY;
+    } else {
+      (void)strlcpy(g_service.releasing_title_id, title_id,
+                    sizeof(g_service.releasing_title_id));
+      should_release = true;
+    }
+    pthread_mutex_unlock(&g_service.mutex);
+
+    if (!should_release)
+      continue;
+
+    bool released = false;
+    int release_errno = 0;
+    runtime_mount_state_lock();
+    if (runtime_sleep_mode_active() || shellcore_service_stopping()) {
+      aborted = true;
+      release_errno = EBUSY;
+    } else if (sm_shellcore_title_is_protected(title_id)) {
+      released = true;
+    } else {
+      released = unmount_title_runtime_layers(title_id);
+      if (released)
+        released = release_backing_image(title_id);
+      release_errno = released ? 0 : (errno != 0 ? errno : EIO);
+    }
+    runtime_mount_state_unlock();
+
+    pthread_mutex_lock(&g_service.mutex);
+    unsigned blocked = blocked_exit_owners_locked();
+    if (!aborted)
+      clear_unresolved_release_locked(title_id);
+    if (strcmp(g_service.releasing_title_id, title_id) == 0)
+      g_service.releasing_title_id[0] = '\0';
+    bool wake_lifecycle = resume_unblocked_exited_owners_locked(blocked);
+    pthread_mutex_unlock(&g_service.mutex);
+    if (wake_lifecycle)
+      wake_game_lifecycle_watcher();
+
+    if (aborted) {
+      if (first_error == 0)
+        first_error = release_errno;
+      break;
+    }
+    if (released) {
+      log_debug("  [SHELLCORE] deferred sleep release completed on resume: %s",
+                title_id);
+    } else {
+      wake_scanner = true;
+      if (first_error == 0)
+        first_error = release_errno;
+      log_debug("  [SHELLCORE] deferred sleep release still busy on resume; "
+                "handing off to scanner: %s (%s)",
+                title_id, strerror(release_errno));
+    }
+  }
+  if (!aborted && overflow) {
+    pthread_mutex_lock(&g_service.mutex);
+    g_service.unresolved_release_overflow = false;
+    pthread_mutex_unlock(&g_service.mutex);
+  }
+  if (wake_scanner)
+    sm_scanner_wake();
+  return first_error;
+}
+
 int sm_shellcore_service_release_exited_titles(void) {
-  shellcore_mount_owner_t exited[3] = {0};
+  shellcore_mount_owner_t exited[SHELLCORE_OWNER_COUNT] = {0};
   size_t exited_count = 0;
 
   pthread_mutex_lock(&g_service.mutex);
@@ -970,10 +1385,20 @@ int sm_shellcore_service_release_exited_titles(void) {
 
   bool waiting = false;
   int release_error = 0;
+  uint64_t now_us = monotonic_time_us();
   for (size_t i = 0; i < exited_count; ++i) {
     const char *title_id = exited[i].title_id;
-    if (sm_shellcore_service_title_sandbox_exists(title_id)) {
-      uint64_t now_us = monotonic_time_us();
+    if (exited[i].release_retry_exhausted) {
+      if (release_error == 0)
+        release_error = EBUSY;
+      continue;
+    }
+    if (exited[i].release_retry_next_us != 0) {
+      if (now_us != 0 && now_us < exited[i].release_retry_next_us) {
+        waiting = true;
+        continue;
+      }
+    } else if (sm_shellcore_service_title_sandbox_exists(title_id)) {
       if (now_us == 0 || exited[i].exit_time_us == 0 ||
           now_us - exited[i].exit_time_us < GAME_EXIT_SANDBOX_LINGER_US) {
         waiting = true;
@@ -982,28 +1407,40 @@ int sm_shellcore_service_release_exited_titles(void) {
     }
 
     if (!release_title_runtime_expected(title_id, false, &exited[i])) {
-      if (errno == EBUSY) {
+      if (errno == ESTALE)
+        continue;
+      if (errno == EAGAIN) {
         waiting = true;
         continue;
       }
       release_error = errno != 0 ? errno : EIO;
-      log_debug("  [SHELLCORE] sandbox-triggered release incomplete; scanner "
-                "cleanup will retry: %s (%s)",
+      log_debug("  [SHELLCORE] sandbox-triggered release incomplete; %s: %s (%s)",
+                runtime_sleep_mode_active() ? "deferred until resume"
+                                            : "scanner cleanup will retry",
                 title_id, strerror(release_error));
     }
   }
+  int unresolved_error = handle_unresolved_releases();
   if (release_error != 0)
     return release_error;
+  if (unresolved_error != 0)
+    return unresolved_error;
   if (waiting)
     return EAGAIN;
 
+  // An exit may have arrived while the snapshot was being released.
+  int status = 0;
   pthread_mutex_lock(&g_service.mutex);
-  bool exit_pending = g_service.prepared.game_exited ||
-                      g_service.outgoing.game_exited || g_service.companion.game_exited;
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    const shellcore_mount_owner_t *owner = g_mount_owners[i];
+    if (!owner->game_exited)
+      continue;
+    status = owner->release_retry_exhausted ? EBUSY : EAGAIN;
+    if (status == EBUSY)
+      break;
+  }
   pthread_mutex_unlock(&g_service.mutex);
-  if (exit_pending)
-    return EAGAIN;
-  return 0;
+  return status;
 }
 
 bool sm_shellcore_service_has_prepared_mount(void) {
@@ -1015,6 +1452,39 @@ bool sm_shellcore_service_has_prepared_mount(void) {
                   g_service.companion.title_id[0] != '\0';
   pthread_mutex_unlock(&g_service.mutex);
   return prepared;
+}
+
+// The foreground PID alone cannot tell whether a companion or outgoing
+// title still depends on USB. Unknown backing storage remains protected.
+bool sm_shellcore_service_usb_suspend_blocked(void) {
+  char titles[SHELLCORE_OWNER_COUNT][MAX_TITLE_ID];
+  size_t count = 0;
+  pthread_mutex_lock(&g_service.mutex);
+  for (size_t i = 0; i < SHELLCORE_OWNER_COUNT; ++i) {
+    const shellcore_mount_owner_t *owner = g_mount_owners[i];
+    if (!owner->title_id[0])
+      continue;
+    if (owner->pid <= 0 || owner->game_exited) {
+      pthread_mutex_unlock(&g_service.mutex);
+      return true;
+    }
+    strlcpy(titles[count++], owner->title_id, MAX_TITLE_ID);
+  }
+  pthread_mutex_unlock(&g_service.mutex);
+
+  for (size_t i = 0; i < count; ++i) {
+    char source[MAX_PATH], image[MAX_PATH];
+    if (!read_mount_link(titles[i], source, sizeof(source)) ||
+        is_usb_storage_path(source))
+      return true;
+    if (read_mount_image_link(titles[i], image, sizeof(image))) {
+      if (is_usb_storage_path(image))
+        return true;
+    } else if (is_under_image_mount_base(source)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool sm_shellcore_background_work_blocked(void) {
@@ -1162,7 +1632,10 @@ void sm_shellcore_end_external_mutation(void) {
     g_service.scan_interrupted = false;
     pthread_cond_broadcast(&g_service.cond);
   }
+  bool wake_lifecycle = take_deferred_release_wake_locked();
   pthread_mutex_unlock(&g_service.mutex);
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
 }
 
 bool sm_shellcore_service_title_is_prepared(const char *title_id) {
@@ -1202,6 +1675,7 @@ static int handle_launch_failed_request(const char *title_id) {
 
   pthread_mutex_lock(&g_service.mutex);
   bool was_busy = launch_preparation_pending_locked();
+  unsigned blocked = blocked_exit_owners_locked();
   if (strcmp(g_service.pending_launch_title_id, title_id) == 0) {
     g_service.pending_launch_title_id[0] = '\0';
     g_service.pending_sandbox_ready_handled = false;
@@ -1211,10 +1685,13 @@ static int handle_launch_failed_request(const char *title_id) {
   if (bound_pid > 0)
     g_service.launch_pending = false;
   bool switch_pending = prepared && g_service.outgoing.title_id[0] != '\0';
+  bool wake_lifecycle = resume_unblocked_exited_owners_locked(blocked);
   bool changed = was_busy != launch_preparation_pending_locked();
   pthread_mutex_unlock(&g_service.mutex);
   if (changed)
     sm_scanner_wake();
+  if (wake_lifecycle)
+    wake_game_lifecycle_watcher();
   if (!prepared)
     return 0;
   if (bound_pid > 0) {
@@ -1502,6 +1979,12 @@ bool sm_shellcore_service_start(void) {
   g_service.scan_in_progress = g_service.scan_interrupted = false;
   g_service.scan_resume_us = 0;
   g_service.releasing_title_id[0] = '\0';
+  memset(g_service.unresolved_releases, 0,
+         sizeof(g_service.unresolved_releases));
+  memset(g_service.unresolved_release_errnos, 0,
+         sizeof(g_service.unresolved_release_errnos));
+  g_service.unresolved_release_overflow = false;
+  g_service.unresolved_release_waiting = false;
   int rc = sm_thread_create(&g_service.thread, false, service_thread_main, NULL);
   if (rc != 0) {
     close(fd);
@@ -1549,6 +2032,12 @@ void sm_shellcore_service_stop(void) {
   g_service.scan_in_progress = g_service.scan_interrupted = false;
   g_service.scan_resume_us = 0;
   g_service.releasing_title_id[0] = '\0';
+  memset(g_service.unresolved_releases, 0,
+         sizeof(g_service.unresolved_releases));
+  memset(g_service.unresolved_release_errnos, 0,
+         sizeof(g_service.unresolved_release_errnos));
+  g_service.unresolved_release_overflow = false;
+  g_service.unresolved_release_waiting = false;
   pthread_mutex_unlock(&g_service.mutex);
   (void)unlink(SM_SHELLCORE_SOCKET_PATH);
 }

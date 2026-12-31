@@ -12,12 +12,12 @@ static bool fail_unmount, sleeping;
 static bool companion_enabled;
 
 static void sm_scanner_wake(void) { ++wakes; }
+static void wake_game_lifecycle_watcher(void) {}
 static void log_debug(const char *format, ...) { (void)format; }
 static bool sm_game_lifecycle_has_active_game(void) { return false; }
 static bool runtime_sleep_mode_active(void) { return sleeping; }
 static uint64_t now_us = 100000000;
 static uint64_t monotonic_time_us(void) { return now_us; }
-static bool shellcore_service_stopping(void) { return false; }
 static void runtime_mount_state_lock(void) {}
 static void runtime_mount_state_unlock(void) {}
 static int sceKernelUsleep(unsigned us) { (void)us; return 0; }
@@ -136,7 +136,23 @@ static void test_scan_priority(void) {
   reset_state();
 }
 
+static void test_rejected_switch_releases_pending_title(void) {
+  reset_state();
+  start_title(TITLE_A, 1, 101);
+  assert(!handle_launch_request(TITLE_B));
+  assert(g_service.launch_pending && g_service.outgoing.pid == 101);
+  assert(sm_shellcore_service_note_game_exit(101, now_us, NULL));
+  assert(handle_launch_request(TITLE_A) == EBUSY);
+  assert(!g_service.pending_launch_title_id[0]);
+  assert(g_service.launch_pending && mount_owner_matches(&g_service.prepared, TITLE_B));
+  shellcore_mount_owner_t exiting = g_service.outgoing;
+  assert(release_title_runtime_expected(TITLE_A, false, &exiting));
+  assert(sm_shellcore_service_bind_prepared_app(TITLE_B, 2, 102));
+  assert(!handle_launch_request(TITLE_C));
+}
+
 int main(void) {
+  test_rejected_switch_releases_pending_title();
   test_scan_priority();
   abandon_switch();
   unsigned before = wakes;
