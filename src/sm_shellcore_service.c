@@ -319,6 +319,37 @@ static void finish_prepared_title(const char *title_id,
     wake_game_lifecycle_watcher();
 }
 
+// Contention with a launch does not consume a filesystem attempt. Pause
+// exhausted owners until the conflicting operation clears its own flag.
+static int schedule_exit_retry_locked(const shellcore_mount_owner_t *expected,
+                                      bool blocked) {
+  uint64_t now = monotonic_time_us();
+  shellcore_mount_owner_t *owner = find_mount_owner_locked(expected->title_id);
+  if (!owner || !owner->game_exited || owner->pid != expected->pid ||
+      owner->app_id != expected->app_id ||
+      owner->exit_time_us != expected->exit_time_us) {
+    return ESTALE;
+  }
+  if (!owner->release_retry_deadline_us && now)
+    owner->release_retry_deadline_us = now + GAME_SANDBOX_CLEANUP_TIMEOUT_US;
+  if (blocked)
+    ++owner->release_blocked_attempts;
+  uint64_t deadline = owner->release_retry_deadline_us;
+  bool expired = g_service.stop_requested || (now && deadline && now >= deadline) ||
+      (!now && blocked && owner->release_blocked_attempts >=
+          GAME_SANDBOX_CLEANUP_TIMEOUT_US / GAME_LIFECYCLE_POLL_INTERVAL_US);
+  if (expired) {
+    owner->release_retry_exhausted = blocked;
+    owner->release_retry_next_us = 0;
+  } else {
+    if (!blocked)
+      ++owner->release_retry_attempts;
+    uint64_t due = now ? now + GAME_LIFECYCLE_POLL_INTERVAL_US : 1u;
+    owner->release_retry_next_us = deadline && deadline < due ? deadline : due;
+  }
+  return expired ? EBUSY : EAGAIN;
+}
+
 static int begin_runtime_release(const char *title_id, bool public_request,
                                  const shellcore_mount_owner_t *expected) {
   pthread_mutex_lock(&g_service.mutex);
@@ -350,12 +381,17 @@ static int begin_runtime_release(const char *title_id, bool public_request,
                   !owner->game_exited) ||
                  (public_request && prepared &&
                   (g_service.launch_pending || g_service.prepared.app_id != 0));
+  int status = 0;
   if (!blocked) {
     (void)strlcpy(g_service.releasing_title_id, title_id,
                   sizeof(g_service.releasing_title_id));
+  } else {
+    // Record exhaustion before another thread can clear this blocker. Its
+    // unlock path must see the retry state in order to wake the watcher.
+    status = expected ? schedule_exit_retry_locked(expected, true) : EBUSY;
   }
   pthread_mutex_unlock(&g_service.mutex);
-  return blocked ? EBUSY : 0;
+  return status;
 }
 
 static void end_runtime_release(const char *title_id) {
@@ -804,40 +840,6 @@ static bool release_backing_image(const char *title_id) {
   return true;
 }
 
-// Contention with a launch does not consume a filesystem attempt. Pause
-// exhausted owners until the conflicting operation clears its own flag.
-static int schedule_exit_retry(const shellcore_mount_owner_t *expected,
-                               bool blocked) {
-  uint64_t now = monotonic_time_us();
-  pthread_mutex_lock(&g_service.mutex);
-  shellcore_mount_owner_t *owner = find_mount_owner_locked(expected->title_id);
-  if (!owner || !owner->game_exited || owner->pid != expected->pid ||
-      owner->app_id != expected->app_id ||
-      owner->exit_time_us != expected->exit_time_us) {
-    pthread_mutex_unlock(&g_service.mutex);
-    return ESTALE;
-  }
-  if (!owner->release_retry_deadline_us && now)
-    owner->release_retry_deadline_us = now + GAME_SANDBOX_CLEANUP_TIMEOUT_US;
-  if (blocked)
-    ++owner->release_blocked_attempts;
-  uint64_t deadline = owner->release_retry_deadline_us;
-  bool expired = g_service.stop_requested || (now && deadline && now >= deadline) ||
-      (!now && blocked && owner->release_blocked_attempts >=
-          GAME_SANDBOX_CLEANUP_TIMEOUT_US / GAME_LIFECYCLE_POLL_INTERVAL_US);
-  if (expired) {
-    owner->release_retry_exhausted = blocked;
-    owner->release_retry_next_us = 0;
-  } else {
-    if (!blocked)
-      ++owner->release_retry_attempts;
-    uint64_t due = now ? now + GAME_LIFECYCLE_POLL_INTERVAL_US : 1u;
-    owner->release_retry_next_us = deadline && deadline < due ? deadline : due;
-  }
-  pthread_mutex_unlock(&g_service.mutex);
-  return expired ? EBUSY : EAGAIN;
-}
-
 static bool release_title_runtime_expected(
     const char *title_id, bool public_request,
     const shellcore_mount_owner_t *expected) {
@@ -845,7 +847,7 @@ static bool release_title_runtime_expected(
     return false;
   int begin_status = begin_runtime_release(title_id, public_request, expected);
   if (begin_status != 0) {
-    errno = expected ? schedule_exit_retry(expected, true) : begin_status;
+    errno = begin_status;
     return false;
   }
 
@@ -874,7 +876,9 @@ static bool release_title_runtime_expected(
     if (released || release_errno != EBUSY || last || shellcore_service_stopping())
       break;
     if (expected) {
-      int status = schedule_exit_retry(expected, false);
+      pthread_mutex_lock(&g_service.mutex);
+      int status = schedule_exit_retry_locked(expected, false);
+      pthread_mutex_unlock(&g_service.mutex);
       if (status != EBUSY) {
         end_runtime_release(title_id);
         errno = status;
