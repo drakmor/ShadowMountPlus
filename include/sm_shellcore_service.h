@@ -25,19 +25,27 @@ int sm_shellcore_unmount_title_runtime(const char *title_id);
 // Returns false while release is in progress or a managed owner is missing.
 bool sm_shellcore_service_bind_prepared_app(const char *title_id,
                                             uint32_t app_id, pid_t pid);
-// Publish process exit while ShellCore still owns the title sandbox and copy
+// Reclaim an exit-pending mounted runtime for a same-app replacement PID after
+// resume before its deferred sandbox teardown releases the mount.
+bool sm_shellcore_service_reclaim_exited_app(const char *title_id,
+                                             uint32_t *app_id_inout,
+                                             pid_t pid);
+// Record exit while ShellCore still owns the title sandbox and copy
 // the matching owned title to title_id_out. exit_time_us is the original
 // monotonic process exit timestamp; zero uses the current time.
-// Returns true when an owned incoming/outgoing title became exit-pending.
+// Returns true when the matching owner becomes exit-pending.
 bool sm_shellcore_service_note_game_exit(pid_t pid, uint64_t exit_time_us,
                                          char title_id_out[MAX_TITLE_ID]);
 // Release exit-pending runtime stacks whose /mnt/sandbox/<TITLE_ID>_* entries
 // have disappeared or outlived the bounded exit grace. Returns 0 when no
-// exit-pending runtime remains, EAGAIN
-// while a sandbox remains, or another positive errno after a release failure.
+// exit-pending runtime or unresolved sleep release remains, EAGAIN while
+// waiting for sandbox removal or a bounded retry, or another positive errno
+// after a release failure.
 int sm_shellcore_service_release_exited_titles(void);
-// Next exit cleanup check, or zero when neither runtime owner is exit-pending.
-uint64_t sm_shellcore_service_next_exit_cleanup_us(uint64_t now_us);
+// Next cleanup check, or zero if no owner has a scheduled exit retry.
+// Uses a faster bounded fallback when no /mnt/sandbox vnode watch is active.
+uint64_t sm_shellcore_service_next_exit_cleanup_us(uint64_t now_us,
+                                                   bool sandbox_watch_active);
 // Return true while ShellCore still exposes a sandbox for the title.
 bool sm_shellcore_service_title_sandbox_exists(const char *title_id);
 // Ensure that a managed title has its image/nullfs/backport runtime stack.

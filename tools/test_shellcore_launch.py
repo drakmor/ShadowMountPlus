@@ -20,11 +20,14 @@ def main():
                    source.index("#define SHELLCORE_RELEASE_MAX_ATTEMPTS")]
     defines = re.findall(r"^#define SHELLCORE_RELEASE_.*$", source, re.M)
     names = [
-        "launch_preparation_pending_locked", "mount_owner_matches",
+        "launch_preparation_pending_locked", "owner_release_blocked_locked",
+        "blocked_exit_owners_locked",
+        "resume_unblocked_exited_owners_locked", "mount_owner_matches",
         "find_mount_owner_locked", "clear_mount_owner", "set_mount_owner",
-        "claim_prepared_title", "clear_owned_title", "rollback_prepared_title",
+        "reset_exit_retry_locked", "clear_unresolved_release_locked",
+        "remember_unresolved_release_locked", "claim_prepared_title", "clear_owned_title", "rollback_prepared_title",
         "finish_prepared_title", "begin_runtime_release", "end_runtime_release",
-        "release_title_runtime_expected", "release_title_runtime",
+        "shellcore_service_stopping", "schedule_exit_retry", "release_title_runtime_expected", "release_title_runtime",
         "sm_shellcore_release_title_runtime", "cleanup_abandoned_launch",
         "mount_managed_title_runtime", "interrupt_scan_locked", "handle_launch_request",
         "sm_shellcore_scan_deferred", "try_begin_mutation", "sm_shellcore_try_begin_scan",

@@ -1733,9 +1733,15 @@ void cleanup_stale_image_mounts_for_root(const char *root) {
 }
 
 bool unmount_usb_image_mounts_for_suspend(void) {
+  if (!runtime_sleep_mode_active() || should_stop_requested())
+    return false;
   bool all_unmounted = true;
 
   for (int k = 0; k < MAX_IMAGE_MOUNTS; k++) {
+    if (!runtime_sleep_mode_active() || should_stop_requested()) {
+      all_unmounted = false;
+      break;
+    }
     image_cache_entry_t cached_entry;
     if (!get_image_cache_entry(k, &cached_entry))
       continue;
@@ -1750,6 +1756,10 @@ bool unmount_usb_image_mounts_for_suspend(void) {
     if (cached_entry.backend == ATTACH_BACKEND_NONE ||
         cached_entry.unit_id < 0) {
       continue;
+    }
+    if (!runtime_sleep_mode_active() || should_stop_requested()) {
+      all_unmounted = false;
+      break;
     }
 
     log_debug("  [IMG][%s] USB suspend unmount: %s",

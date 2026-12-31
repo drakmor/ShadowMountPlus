@@ -1281,14 +1281,32 @@ void cleanup_lost_sources_for_scan_root(const char *scan_root) {
   prune_path_state_for_root(scan_root);
 }
 
-void unmount_usb_sources_for_suspend(void) {
+bool unmount_usb_sources_for_suspend(void) {
+  if (!runtime_sleep_mode_active() || should_stop_requested())
+    return false;
   log_debug("[SLEEP] USB-backed mount cleanup begin");
-  cleanup_usb_mount_links_for_suspend();
-  if (!unmount_usb_image_mounts_for_suspend()) {
+  bool links_unmounted = cleanup_usb_mount_links_for_suspend();
+  if (!links_unmounted) {
+    log_debug("[SLEEP] USB-backed image teardown skipped while mount stacks "
+              "remain busy or unverified");
+    return false;
+  }
+  if (!runtime_sleep_mode_active() || should_stop_requested()) {
+    log_debug("[SLEEP] USB-backed mount cleanup aborted on phase change");
+    return false;
+  }
+  bool images_unmounted = unmount_usb_image_mounts_for_suspend();
+  if (!images_unmounted) {
     log_debug("[SLEEP] some USB-backed image mounts remain busy");
   }
+  if (!runtime_sleep_mode_active() || should_stop_requested()) {
+    log_debug("[SLEEP] USB-backed mount cleanup aborted on phase change");
+    return false;
+  }
   cleanup_mount_dirs();
-  log_debug("[SLEEP] USB-backed mount cleanup done");
+  log_debug("[SLEEP] USB-backed mount cleanup %s",
+            images_unmounted ? "done" : "incomplete");
+  return images_unmounted;
 }
 
 typedef struct {

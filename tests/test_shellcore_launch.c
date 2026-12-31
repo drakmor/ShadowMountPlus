@@ -12,12 +12,12 @@ static bool fail_unmount, sleeping;
 static bool companion_enabled;
 
 static void sm_scanner_wake(void) { ++wakes; }
+static void wake_game_lifecycle_watcher(void) {}
 static void log_debug(const char *format, ...) { (void)format; }
 static bool sm_game_lifecycle_has_active_game(void) { return false; }
 static bool runtime_sleep_mode_active(void) { return sleeping; }
 static uint64_t now_us = 100000000;
 static uint64_t monotonic_time_us(void) { return now_us; }
-static bool shellcore_service_stopping(void) { return false; }
 static void runtime_mount_state_lock(void) {}
 static void runtime_mount_state_unlock(void) {}
 static int sceKernelUsleep(unsigned us) { (void)us; return 0; }
