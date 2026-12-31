@@ -593,8 +593,13 @@ static bool module_copy_cancelled(void *ctx) {
 }
 
 static int publish_module_name(const module_case_file_t *file, const char *target) {
-  if (link(file->path, target) == 0)
+  // The PS5 SDK's link() returns the error number itself and leaves errno
+  // alone (ps5-payload-dev/sdk#97).
+  int result = link(file->path, target);
+  if (result == 0)
     return 0;
+  if (result > 0)
+    errno = result;
   if (errno != EOPNOTSUPP && errno != ENOSYS)
     return -1;
 
