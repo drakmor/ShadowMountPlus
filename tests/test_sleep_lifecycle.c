@@ -539,7 +539,23 @@ static bool unmount_usb_sources_for_suspend(void) {
   return prod_unmount_usb_sources_for_suspend();
 }
 
+// Model a second thread finishing its release immediately after the service
+// mutex is dropped. Disarm before calling back into the service.
+static void end_runtime_release(const char *title_id);
+static bool finish_on_unlock;
+
+static int unlock_then_finish(pthread_mutex_t *mutex) {
+  int rc = pthread_mutex_unlock(mutex);
+  if (rc == 0 && finish_on_unlock && mutex == &g_service.mutex) {
+    finish_on_unlock = false;
+    end_runtime_release("PPSA88888");
+  }
+  return rc;
+}
+
+#define pthread_mutex_unlock unlock_then_finish
 #include "sleep_helpers.inc"
+#undef pthread_mutex_unlock
 #undef kill
 #undef close
 
@@ -1995,7 +2011,33 @@ static void test_exhausted_exit_during_switch(void) {
   }
 }
 
+static void test_blocker_clears_at_retry_deadline(void) {
+  seed_state(true, false);
+  handle_game_exit(122);
+  finalize_pending_game_exit();
+  bool claimed = false;
+  assert(claim_prepared_title(TID_SECONDARY, true, &claimed) == 0 && claimed);
+  finish_prepared_title(TID_SECONDARY, false);
+  assert(sm_shellcore_service_bind_prepared_app(TID_SECONDARY, 44, 456));
+
+  strlcpy(g_service.releasing_title_id, "PPSA88888", MAX_TITLE_ID);
+  assert(sm_shellcore_service_release_exited_titles() == EAGAIN);
+  now_us += GAME_SANDBOX_CLEANUP_TIMEOUT_US;
+  shellcore_mount_owner_t exited = g_service.outgoing;
+  finish_on_unlock = true;
+  assert(!release_title_runtime_expected(TID_PRIMARY, false, &exited));
+  assert(!finish_on_unlock && !g_service.releasing_title_id[0]);
+  assert(!g_service.outgoing.release_retry_exhausted);
+  uint64_t due = sm_shellcore_service_next_exit_cleanup_us(now_us, true);
+  assert(due >= now_us && due <= now_us + GAME_LIFECYCLE_POLL_INTERVAL_US);
+  now_us = due;
+  assert(sm_shellcore_service_release_exited_titles() == 0);
+  assert(shell_calls == 1 && !g_service.outgoing.title_id[0]);
+  assert(claim_prepared_title("PPSA77777", true, &claimed) == 0 && claimed);
+}
+
 int main(void) {
+  test_blocker_clears_at_retry_deadline();
   test_exhausted_exit_during_switch();
   test_companion_release();
   test_live_internal_and_m2_games();
