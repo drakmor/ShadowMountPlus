@@ -5240,7 +5240,7 @@ typedef struct {
   sm_pkg_native_info_t info;
   struct {
     sm_pkg_native_playgo_t playgo;
-    char uri[3072];
+    char uri[3072], icon[MAX_PATH];
   } *buffers;
 } pkg_submit_t;
 
@@ -5340,6 +5340,40 @@ static int prepare_package_uri(pkg_job_context_t *ctx, const char *source,
   }
   uri[used] = '\0';
   return 0;
+}
+
+// Saves the package's icon0.png where ShellUI can read it, for the system's download
+// notification. Optional: without one, `out` is empty and the install goes on.
+static void prepare_package_icon(pkg_job_context_t *ctx, const char *resolved,
+                                 const sm_pkg_info_t *info, char *out, size_t capacity) {
+  out[0] = '\0';
+  if (!info->icon_size || !info->title_id[0]) return;
+  unsigned char *bytes = NULL;
+  size_t size = info->icon_size;
+  int status;
+  if (ctx->stream) {
+    bytes = malloc(size);
+    status = bytes ? sm_pkg_stream_read(ctx->stream, info->icon_offset, bytes, size) : ENOMEM;
+  } else {
+    status = sm_pkg_read_icon(resolved, &bytes, &size);
+  }
+  if (!status && (size < 8 || memcmp(bytes, "\x89PNG\r\n\x1a\n", 8))) status = EINVAL;
+  if (!status) {
+    // One file per title, replaced by its next install.
+    int length = snprintf(out, capacity, NOTIFY_ICON_DIR "/pkg_%s.png", info->title_id);
+    FILE *file = length > 0 && (size_t)length < capacity ? fopen(out, "wb") : NULL;
+    if (!file) status = errno ? errno : EIO;
+    else {
+      bool written = fwrite(bytes, 1, size, file) == size;
+      if (fclose(file) != 0 || !written) {
+        status = EIO;
+        (void)unlink(out);
+      }
+    }
+  }
+  free(bytes);
+  if (status) out[0] = '\0';
+  log_debug("  [PKG] notification icon: title=%s status=%d path=%s", info->title_id, status, out);
 }
 
 static void *package_install_thread(void *opaque) {
@@ -5461,7 +5495,9 @@ static void *package_install_thread(void *opaque) {
     }
     if (!status) {
       submission.metadata.uri = submission.buffers->uri;
-      submission.metadata.ex_uri = submission.metadata.scenario = submission.metadata.content_id = submission.metadata.icon = "";
+      submission.metadata.ex_uri = submission.metadata.scenario = submission.metadata.content_id = "";
+      prepare_package_icon(&ctx, resolved, &info, submission.buffers->icon, sizeof(submission.buffers->icon));
+      submission.metadata.icon = submission.buffers->icon;
       submission.metadata.name = info.title_name;
       status = sm_thread_create(&submitter, false, submit_native_package,
                                 &submission);
