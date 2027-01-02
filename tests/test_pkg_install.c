@@ -12,6 +12,11 @@ static const char *storage_job_state_name(storage_job_state_t state);
 static const char *expected_uri;
 static int submissions, server_starts, result;
 static bool cancel_before_submit, fail_submit;
+// The icon the package holds, and whether the native installer must be given it.
+static const unsigned char *package_icon;
+static bool expect_icon;
+static const unsigned char png_icon[] = "\x89PNG\r\n\x1a\nicon";
+#define NOTIFY_ICON_DIR "."
 
 #define SM_API_PKG_START_TIMEOUT_US 30000000ull
 #define runtime_mutation_block_reason() NULL
@@ -58,9 +63,26 @@ bool sm_pkg_parse_file(const char *path, const struct stat *st, sm_pkg_info_t *i
   }
   info->pkg_kind = g_storage_job.pkg_current_kind;
   info->source_size = 100;
+  strlcpy(info->title_id, "GAME", sizeof(info->title_id));
+  info->icon_offset = 7;
+  info->icon_size = package_icon ? sizeof(png_icon) : 0;
   strlcpy(info->path, path, sizeof(info->path));
   strlcpy(info->content_id, "test-content", sizeof(info->content_id));
   return true;
+}
+
+int sm_pkg_read_icon(const char *path, unsigned char **data, size_t *size) {
+  assert(path[0] && package_icon);
+  *size = sizeof(png_icon);
+  *data = malloc(*size);
+  assert(*data);
+  memcpy(*data, package_icon, *size);
+  return 0;
+}
+int sm_pkg_stream_read(void *ctx, uint64_t offset, void *buffer, size_t size) {
+  assert(ctx && offset == 7 && size == sizeof(png_icon) && package_icon);
+  memcpy(buffer, package_icon, size);
+  return 0;
 }
 
 static bool package_base_installed(const char *title, bool *installed) {
@@ -97,6 +119,13 @@ int sceAppInstUtilInstallByPackage(sm_pkg_native_metadata_t *metadata,
   assert(pthread_attr_destroy(&attr) == 0);
 #endif
   assert(playgo && !strcmp(metadata->uri, expected_uri));
+  assert(!strcmp(metadata->icon, expect_icon ? "./pkg_GAME.png" : ""));
+  if (expect_icon) {
+    unsigned char saved[sizeof(png_icon) + 1];
+    FILE *file = fopen(metadata->icon, "rb");
+    assert(file && fread(saved, 1, sizeof(saved), file) == sizeof(png_icon) && !fclose(file));
+    assert(!memcmp(saved, png_icon, sizeof(png_icon)));
+  }
   assert(storage_job_is_active(g_storage_job.state));
   assert(!strcmp(storage_job_state_name(g_storage_job.state), "installing"));
   bool cancellable = g_storage_job.pkg_current_kind == PKG_KIND_BASE ||
@@ -227,6 +256,18 @@ int main(void) {
   g_storage_job.pkg_server_port = 5678;
   install(PKG_KIND_PATCH, "pc.pkg", "http://localhost:5678/test/pc.pkg", 0);
   assert(server_starts == 1);
+  package_icon = png_icon;
+  expect_icon = true;
+  g_storage_job.pkg_stream = (sm_pkg_stream_t *)&server;
+  g_storage_job.pkg_server = &server;
+  g_storage_job.pkg_server_port = 5678;
+  install(PKG_KIND_PATCH, "pc.pkg", "http://localhost:5678/test/pc.pkg", 0);
+  install(PKG_KIND_DLC, "/data/dlc.pkg", "/user/data/dlc.pkg", 0);
+  static const unsigned char not_png[sizeof(png_icon)] = "not a PNG";
+  package_icon = not_png;  // the install goes on without it
+  expect_icon = false;
+  install(PKG_KIND_BASE, "/data/game.pkg", "/user/data/game.pkg", 0);
+  package_icon = NULL;
   pkg_job_context_t ctx = {.server = &server};
   char uri[sizeof("http://localhost:1234/test/a%20b")];
   assert(prepare_package_uri(&ctx, "a b", "smb://nas/a b", 42, "test",

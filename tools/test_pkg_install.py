@@ -32,7 +32,7 @@ def main():
         "storage_job_is_active", "storage_job_is_cancellable", "storage_job_state_name",
         "same_package", "compare_folder_packages", "collect_folder_packages",
         "submit_native_package", "publish_package_progress", "prepare_next_package_locked",
-        "prepare_package_uri", "package_install_thread"])
+        "prepare_package_uri", "prepare_package_icon", "package_install_thread"])
     with tempfile.TemporaryDirectory(prefix="sm-pkg-install-") as directory:
         build = Path(directory)
         (build / "pkg_types.inc").write_text(types, encoding="utf-8")
