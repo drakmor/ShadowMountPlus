@@ -519,6 +519,10 @@ static bool serve_file(sm_pkg_server_t *server, int fd,
   if (!server->read && sm_vfs_remote_fd(server->pkg_fd) &&
       end - start + 1 >= 2u * SM_PKG_SERVER_SMB_CHUNK)
     chunk_size = SM_PKG_SERVER_SMB_CHUNK;
+  // Long ranges may grow parallel SMB sessions; larger reads keep them busy.
+  if (!server->read && sm_vfs_remote_fd(server->pkg_fd) &&
+      end - start + 1 >= 4u * SM_VFS_SMB_PARALLEL_CHUNK)
+    chunk_size = SM_VFS_SMB_PARALLEL_CHUNK;
 #endif
   if (end - start + 1 < chunk_size) chunk_size = (size_t)(end - start + 1);
   char *buffer = malloc(chunk_size);
